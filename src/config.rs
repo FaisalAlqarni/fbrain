@@ -153,7 +153,7 @@ impl Serialize for ProjectMap {
 }
 
 /// `/`-separated, with the Windows verbatim prefix dropped and case folded on Windows.
-fn norm(p: &str) -> String {
+pub(crate) fn norm(p: &str) -> String {
     let s = p.replace('\\', "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s).to_string();
     if cfg!(windows) {

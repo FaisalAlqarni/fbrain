@@ -1,8 +1,10 @@
 //! Onboarding: the sources an agent may read to draft notes about the owner and a project.
 
 pub mod chunk;
+pub mod github;
 pub mod redact;
 pub mod session;
+pub mod sessions;
 pub mod sources;
 
 pub use chunk::{chunks, Cache, Chunk, SUMMARISE};
