@@ -4,7 +4,7 @@ mod common;
 use common::{commit_all, git, write, Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn client(sb: &Sandbox) -> Mcp {
     let mut c = Mcp::spawn(sb, &sb.fixture_brain("basic"), &[]);
@@ -128,7 +128,7 @@ fn a_secret_in_a_commit_message_counts_as_redacted() {
     assert_eq!(source(&v, "git:shop")["bytes"], want);
 }
 
-fn commits(r: &PathBuf, n: usize, body_len: usize) {
+fn commits(r: &Path, n: usize, body_len: usize) {
     for i in 1..=n {
         let body = ((b'a' + (i - 1) as u8) as char)
             .to_string()
@@ -138,7 +138,7 @@ fn commits(r: &PathBuf, n: usize, body_len: usize) {
     }
 }
 
-fn consent(c: &mut Mcp, r: &PathBuf) -> Value {
+fn consent(c: &mut Mcp, r: &Path) -> Value {
     c.ok(
         "onboard",
         json!({"scope": "shop", "repo": r, "consent": ["git:shop"]}),
