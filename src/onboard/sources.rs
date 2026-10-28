@@ -51,7 +51,10 @@ impl Source {
 fn docs(project: &str, repo: &Path) -> Source {
     let read = |rel: &str| -> Option<Item> {
         let path = repo.join(rel);
-        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        // A symlink anywhere in the path could lead outside the repo; `repo` is canonical.
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
+            || !path.canonicalize().ok()?.starts_with(repo)
+        {
             return None;
         }
         let mut buf = Vec::new();
@@ -94,8 +97,9 @@ fn docs(project: &str, repo: &Path) -> Source {
         })
         .collect();
     guides.sort();
+    let guides: Vec<Item> = guides.iter().filter_map(|g| read(g)).collect();
     let n = guides.len();
-    items.extend(guides.iter().filter_map(|g| read(g)));
+    items.extend(guides);
     items.extend(CONTEXT_NAMES.iter().filter_map(|c| read(c)));
     Source {
         id: format!("docs:{project}"),
@@ -113,7 +117,7 @@ fn git_log(project: &str, repo: &Path) -> Source {
             "log",
             "--reverse",
             "--date=short",
-            "--format=%x1e%h%x1f%ad%x1f%s%x1f%b",
+            "--format=%x1e%h%x1f%ad%x1f%s%x1f%b%x1f",
             "--name-only",
         ],
     )
@@ -122,14 +126,9 @@ fn git_log(project: &str, repo: &Path) -> Source {
         .split('\x1e')
         .skip(1)
         .filter_map(|rec| {
-            let mut f = rec.splitn(4, '\x1f');
-            let (hash, at, subject, rest) = (f.next()?, f.next()?, f.next()?, f.next()?);
-            // shortcut: a commit with no changed files and a multi-paragraph body reads its
-            // last paragraph as the file list; upgrade when a delimiter after %b is allowed.
-            let (body, files) = match rest.trim_end().rsplit_once("\n\n") {
-                Some((b, f)) => (b, f),
-                None => ("", rest.trim_end()),
-            };
+            let mut f = rec.splitn(5, '\x1f');
+            let (hash, at, subject, body, files) =
+                (f.next()?, f.next()?, f.next()?, f.next()?, f.next()?);
             let files: Vec<&str> = files
                 .lines()
                 .filter(|l| !l.is_empty())
