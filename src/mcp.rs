@@ -38,6 +38,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Largest text arguments, in characters (the body in bytes).
 const MAX_TEXT: usize = 2000;
 const MAX_BODY: usize = 64 * 1024;
+const MAX_SUMMARY: usize = 16_000;
 const MAX_CLIENT_NAME: usize = 64;
 
 #[derive(Deserialize, JsonSchema)]
@@ -84,6 +85,14 @@ struct OnboardParams {
     repo: Option<String>,
     /// The ids of the sources the owner allowed.
     consent: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OnboardSummaryParams {
+    /// The cursor from the last onboard reply.
+    cursor: String,
+    /// Your summary of the chunk that reply held.
+    summary: String,
 }
 
 impl JsonSchema for Op {
@@ -337,7 +346,25 @@ struct Fbrain {
     resident: Arc<Resident>,
     /// Sources collected on this connection, by `(scope, repo)`, so a later call reuses them.
     onboard: Arc<Mutex<OnboardCache>>,
+    /// The running onboarding session of this connection; a new `onboard` with consent replaces it.
+    session: Arc<Mutex<Option<onboard::Session>>>,
     tool_router: ToolRouter<Fbrain>,
+}
+
+/// The MCP client's name, cut to a safe length; `mcp` when it gave none.
+fn client_name(ctx: &RequestContext<RoleServer>) -> String {
+    ctx.peer
+        .peer_info()
+        .map(|i| {
+            i.client_info
+                .name
+                .trim()
+                .chars()
+                .take(MAX_CLIENT_NAME)
+                .collect::<String>()
+        })
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "mcp".into())
 }
 
 fn text_error(msg: impl Into<String>) -> CallToolResult {
@@ -388,19 +415,7 @@ impl Fbrain {
         Parameters(p): Parameters<ProposeParams>,
         ctx: RequestContext<RoleServer>,
     ) -> CallToolResult {
-        let by = ctx
-            .peer
-            .peer_info()
-            .map(|i| {
-                i.client_info
-                    .name
-                    .trim()
-                    .chars()
-                    .take(MAX_CLIENT_NAME)
-                    .collect::<String>()
-            })
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| "mcp".into());
+        let by = client_name(&ctx);
         let me = self.clone();
         blocking(move || me.do_propose(p, by)).await
     }
@@ -408,9 +423,25 @@ impl Fbrain {
     /// Start onboarding: list the sources fbrain would read for a scope, with sizes. Show the
     /// list to the owner before anything is used.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
-    async fn onboard(&self, Parameters(p): Parameters<OnboardParams>) -> CallToolResult {
+    async fn onboard(
+        &self,
+        Parameters(p): Parameters<OnboardParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> CallToolResult {
         let me = self.clone();
-        blocking(move || me.do_onboard(p)).await
+        let model = client_name(&ctx);
+        blocking(move || me.do_onboard(p, model)).await
+    }
+
+    /// Send your summary of the chunk the last onboard reply held. Returns the next chunk, or
+    /// every summary after the last one.
+    #[tool(annotations(read_only_hint = false, open_world_hint = false))]
+    async fn onboard_summary(
+        &self,
+        Parameters(p): Parameters<OnboardSummaryParams>,
+    ) -> CallToolResult {
+        let me = self.clone();
+        blocking(move || me.do_onboard_summary(p)).await
     }
 
     /// Report the brain, note count, resident process, model, index age and a timed search.
@@ -609,13 +640,20 @@ impl Fbrain {
         ))
     }
 
-    fn do_onboard(&self, p: OnboardParams) -> Result<Value> {
+    fn do_onboard_summary(&self, p: OnboardSummaryParams) -> Result<Value> {
+        check_len("summary", &p.summary, MAX_SUMMARY)?;
+        let mut held = lock(&self.session);
+        let session = held
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("unknown cursor; call onboard again"))?;
+        session.answer(&p.cursor, &p.summary, &onboard::Cache::open()?)?;
+        session.reply(false)
+    }
+
+    fn do_onboard(&self, p: OnboardParams, model: String) -> Result<Value> {
         check_len("scope", &p.scope, MAX_TEXT)?;
         if let Some(r) = &p.repo {
             check_len("repo", r, MAX_TEXT)?;
-        }
-        if p.consent.is_some() {
-            bail!("consent is not available yet");
         }
         let scope = Scope::parse(&p.scope)?;
         let (brain, _) = self.brain()?;
@@ -624,6 +662,22 @@ impl Fbrain {
         if !kept.contains_key(&key) {
             let sources = onboard::collect(&brain, &scope, p.repo.as_deref().map(Path::new))?;
             kept.insert(key.clone(), sources);
+        }
+        if let Some(consent) = &p.consent {
+            let all = &kept[&key];
+            let known: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+            onboard::session::check_consent(consent, &known)?;
+            let allowed: Vec<Source> = all
+                .iter()
+                .filter(|s| consent.contains(&s.id))
+                .cloned()
+                .collect();
+            let chunks = onboard::chunks(&allowed, onboard::chunk_tokens());
+            let session =
+                onboard::Session::start(scope, p.repo, chunks, model, &onboard::Cache::open()?)?;
+            let reply = session.reply(true)?;
+            *lock(&self.session) = Some(session);
+            return Ok(reply);
         }
         let sources: Vec<Value> = kept[&key]
             .iter()
@@ -713,6 +767,7 @@ pub fn run(brain_arg: Option<&str>) -> Result<()> {
         brain_arg: brain_arg.map(str::to_string),
         resident: Arc::new(Resident::new()),
         onboard: Arc::default(),
+        session: Arc::default(),
         tool_router: Fbrain::tool_router(),
     };
     let rt = tokio::runtime::Builder::new_current_thread()

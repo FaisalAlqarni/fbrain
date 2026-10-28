@@ -140,6 +140,7 @@ impl Sandbox {
             "FBRAIN_TEST_SERVE_DELAY_MS",
             "FBRAIN_TEST_SERVE_FAIL",
             "FBRAIN_TEST_FAKE_VERSION",
+            "FBRAIN_TEST_CHUNK_TOKENS",
         ] {
             cmd.env_remove(var);
         }

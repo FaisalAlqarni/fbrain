@@ -94,7 +94,7 @@ fn note_count(b: &Path) -> usize {
 }
 
 #[test]
-fn tools_list_has_exactly_the_five_tools_with_their_hints() {
+fn tools_list_has_exactly_the_six_tools_with_their_hints() {
     let sb = Sandbox::new();
     let mut c = Mcp::spawn(&sb, &brain(&sb), &[]);
     let init = c.initialize("test-client");
@@ -106,7 +106,17 @@ fn tools_list_has_exactly_the_five_tools_with_their_hints() {
     let tools = list["result"]["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["get", "health", "onboard", "propose", "search"]);
+    assert_eq!(
+        names,
+        [
+            "get",
+            "health",
+            "onboard",
+            "onboard_summary",
+            "propose",
+            "search"
+        ]
+    );
     let hint = |name: &str, key: &str| {
         tools.iter().find(|t| t["name"] == name).unwrap()["annotations"][key].clone()
     };

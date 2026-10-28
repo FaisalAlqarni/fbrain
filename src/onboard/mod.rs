@@ -1,9 +1,13 @@
 //! Onboarding: the sources an agent may read to draft notes about the owner and a project.
 
+pub mod chunk;
 pub mod redact;
+pub mod session;
 pub mod sources;
 
+pub use chunk::{chunks, Cache, Chunk, SUMMARISE};
 pub use redact::redact;
+pub use session::{chunk_tokens, Session};
 pub use sources::{collect, Item, Source, SourceKind};
 
 use crate::interview;
