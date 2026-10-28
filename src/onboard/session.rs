@@ -3,10 +3,12 @@
 use super::chunk::{Cache, Chunk};
 use super::{Scope, SUMMARISE};
 use crate::brain::Brain;
+use crate::interview::{self, ReviewItem};
 use crate::note::Note;
 use crate::search::{self, Surface};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::Path;
 
@@ -154,6 +156,21 @@ pub fn pages(summaries: &[(String, usize, String)]) -> Vec<Range<usize>> {
     out
 }
 
+/// The `interview --review` items whose note MCP may show; a private note's item is dropped.
+pub fn review_items(brain: &Brain) -> Result<Vec<ReviewItem>> {
+    let mut hidden = HashSet::new();
+    for n in brain.notes()? {
+        let text = std::fs::read_to_string(&n.abs_path)
+            .with_context(|| format!("cannot read {}", n.rel_path))?;
+        if !search::expose(&Note::parse(&n.rel_path, &text), Surface::Mcp) {
+            hidden.insert(n.rel_path);
+        }
+    }
+    let mut items = interview::review_items(brain, &interview::today())?;
+    items.retain(|i| !hidden.contains(&i.rel_path));
+    Ok(items)
+}
+
 /// What the agent needs to draft: all summaries, the existing notes for the scope and their
 /// paths. A note `search::expose` hides from MCP is left out.
 pub fn done_reply(
@@ -162,6 +179,10 @@ pub fn done_reply(
     repo: Option<&Path>,
     summaries: &[(String, usize, String)],
 ) -> Result<Value> {
+    let items = match scope {
+        Scope::Review => review_items(brain)?,
+        _ => Vec::new(),
+    };
     let (bodies, dirs): (Vec<String>, Vec<String>) = match scope {
         Scope::Me => (
             vec!["ME.md".into(), "me/Patterns.md".into()],
@@ -174,7 +195,10 @@ pub fn done_reply(
                 format!("projects/{p}/work-log/"),
             ],
         ),
-        Scope::Review => (Vec::new(), Vec::new()),
+        Scope::Review => (
+            items.iter().map(|i| i.rel_path.clone()).collect(),
+            Vec::new(),
+        ),
     };
     let mut notes = Map::new();
     let mut paths = Vec::new();
@@ -196,11 +220,15 @@ pub fn done_reply(
             paths.push(n.rel_path);
         }
     }
-    Ok(json!({
+    let mut reply = json!({
         "done": true,
         "summaries": summaries_json(summaries),
         "notes": notes,
         "paths": paths,
         "repo": repo.map(crate::config::plain_path),
-    }))
+    });
+    if *scope == Scope::Review {
+        reply["items"] = json!(items);
+    }
+    Ok(reply)
 }

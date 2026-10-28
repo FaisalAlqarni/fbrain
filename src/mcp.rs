@@ -847,14 +847,18 @@ impl Fbrain {
                        "bytes": s.bytes(), "items": s.items.len()})
             })
             .collect();
-        Ok(json!({
+        let mut reply = json!({
             "scope": p.scope,
             "sources": sources,
             "next": "Show the owner every source with its size, and say that the sources they \
                      allow will be sent to your model. Present every sessions:* source as off \
                      unless the owner turns it on. Then call onboard again with consent set to \
                      the ids the owner chose.",
-        }))
+        });
+        if scope == Scope::Review {
+            reply["items"] = json!(onboard::session::review_items(&brain)?);
+        }
+        Ok(reply)
     }
 
     fn do_health(&self) -> Result<Value> {
