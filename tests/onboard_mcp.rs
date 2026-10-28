@@ -127,3 +127,42 @@ fn a_secret_in_a_commit_message_counts_as_redacted() {
     let want = "token=[redacted]\n\n\n\nfiles: a.txt".len();
     assert_eq!(source(&v, "git:shop")["bytes"], want);
 }
+
+#[test]
+fn an_empty_commit_keeps_its_whole_body_and_lists_no_files() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    git(
+        &r,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "sub",
+            "-m",
+            "p1",
+            "-m",
+            "p2",
+        ],
+    );
+    let v = list(&mut client(&sb), &r);
+    assert_eq!(
+        source(&v, "git:shop")["bytes"],
+        "sub\n\np1\n\np2\n\nfiles: ".len()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_docs_folder_is_not_read() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    write(&r, "README.md", "Shop sells tea.");
+    let outside = sb.root.join("outside");
+    write(&outside, "x.md", "outside text");
+    std::os::unix::fs::symlink(&outside, r.join("docs")).unwrap();
+    let v = list(&mut client(&sb), &r);
+    assert_eq!(source(&v, "docs:shop")["items"], 1);
+    assert_eq!(source(&v, "docs:shop")["label"], "README and 0 docs files");
+}
