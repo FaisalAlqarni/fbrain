@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// `--limit` of each list; a list this long may have been cut.
+const LIMIT: usize = 1000;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The `gh` executable on PATH. On Windows it is `gh.exe` or an npm-style `gh.cmd`.
@@ -139,11 +141,14 @@ pub fn source(id: String, repo: &Path) -> Source {
     };
     match (list("pr", "PR"), list("issue", "issue")) {
         (Ok(mut prs), Ok(issues)) => {
-            let label = format!(
+            let mut label = format!(
                 "GitHub PRs and issues ({} PRs, {} issues)",
                 prs.len(),
                 issues.len()
             );
+            if prs.len() == LIMIT || issues.len() == LIMIT {
+                label.push_str(&format!(" (capped at {LIMIT})"));
+            }
             prs.extend(issues);
             Source {
                 id,

@@ -5,34 +5,72 @@ use crate::config::norm;
 use crate::harness::{claude_code, codex};
 use crate::interview;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Where a project's sessions may have run: its repo, its worktrees, and sibling dirs named
-/// like the repo (removed worktrees such as `<repo>-wt-x` are gone from the git list).
+/// Where a project's sessions may have run: its repo, its worktrees, and sibling dirs that are
+/// worktrees of it. `worktrees_listed` is false when `git worktree list` failed.
 struct Scope {
+    repo: String,
     roots: Vec<String>,
     parent: String,
     name: String,
+    worktrees_listed: bool,
+    siblings: RefCell<HashMap<String, bool>>,
 }
 
 impl Scope {
     fn new(repo: &Path) -> Scope {
-        let mut roots = vec![norm(&repo.to_string_lossy())];
-        let listed = interview::git(repo, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+        let me = norm(&repo.to_string_lossy());
+        let listed = interview::git(repo, &["worktree", "list", "--porcelain"]);
+        let mut roots = vec![me.clone()];
         roots.extend(
             listed
-                .lines()
+                .iter()
+                .flat_map(|l| l.lines())
                 .filter_map(|l| l.strip_prefix("worktree "))
                 .map(norm),
         );
-        let me = roots[0].clone();
         let (parent, name) = me.rsplit_once('/').unwrap_or(("", &me));
         Scope {
             parent: parent.to_string(),
             name: name.to_string(),
+            repo: me.clone(),
             roots,
+            worktrees_listed: listed.is_some(),
+            siblings: RefCell::default(),
         }
+    }
+
+    /// A sibling dir named `seg`. One that exists counts when it is a worktree of the repo; one
+    /// that is gone (a removed worktree) counts when it is named `<repo>-...`, `_` or `.`.
+    // shortcut: a deleted unrelated dir named like `shop-site` still counts; drop the name rule
+    // if the owner reports foreign sessions in a project's chunks.
+    fn sibling(&self, seg: &str) -> bool {
+        *self
+            .siblings
+            .borrow_mut()
+            .entry(seg.to_string())
+            .or_insert_with(|| {
+                let dir = Path::new(&self.parent).join(seg);
+                if dir.exists() {
+                    return self.is_worktree_dir(&dir);
+                }
+                seg.strip_prefix(&self.name)
+                    .is_some_and(|r| r.starts_with(['-', '_', '.']))
+            })
+    }
+
+    /// Whether `dir/.git` is a file whose `gitdir:` line points under `<repo>/.git/worktrees/`.
+    fn is_worktree_dir(&self, dir: &Path) -> bool {
+        std::fs::read_to_string(dir.join(".git"))
+            .ok()
+            .and_then(|t| {
+                t.lines()
+                    .find_map(|l| l.strip_prefix("gitdir:").map(|g| norm(g.trim())))
+            })
+            .is_some_and(|g| g.starts_with(&format!("{}/.git/worktrees/", self.repo)))
     }
 
     fn holds(&self, cwd: &str) -> bool {
@@ -43,7 +81,7 @@ impl Scope {
             || cwd
                 .strip_prefix(&self.parent)
                 .and_then(|r| r.strip_prefix('/'))
-                .is_some_and(|r| r.starts_with(&self.name))
+                .is_some_and(|r| self.sibling(r.split('/').next().unwrap_or_default()))
     }
 }
 
@@ -57,25 +95,42 @@ struct Message {
 struct Found {
     claude: Vec<Message>,
     codex: Vec<Message>,
+    /// Lines that are not JSON.
     unreadable: usize,
+    /// Files that could not be read and folders that could not be walked.
+    unreadable_files: usize,
 }
 
-fn jsonl_files(root: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = ignore::WalkBuilder::new(root)
+/// The `.jsonl` files under `root`, sorted. A missing `root` is normal (no sessions yet) and
+/// silent; a walk error adds to `bad`.
+fn jsonl_files(root: &Path, bad: &mut usize) -> Vec<PathBuf> {
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut v = Vec::new();
+    for e in ignore::WalkBuilder::new(root)
         .standard_filters(false)
         .build()
-        .flatten()
-        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-        .map(|e| e.into_path())
-        .collect();
+    {
+        match e {
+            Ok(e) if e.file_type().is_some_and(|t| t.is_file()) => {
+                if e.path().extension().is_some_and(|x| x == "jsonl") {
+                    v.push(e.into_path());
+                }
+            }
+            Ok(_) => {}
+            Err(_) => *bad += 1,
+        }
+    }
     v.sort();
     v
 }
 
-/// The parsed lines of `path`; a line that is not JSON adds to `bad`.
-fn lines(path: &Path, bad: &mut usize) -> Vec<Value> {
+/// The parsed lines of `path`; a line that is not JSON adds to `found.unreadable`, a file that
+/// cannot be read to `found.unreadable_files`.
+fn lines(path: &Path, found: &mut Found) -> Vec<Value> {
     let Ok(bytes) = std::fs::read(path) else {
+        found.unreadable_files += 1;
         return Vec::new();
     };
     bytes
@@ -83,7 +138,7 @@ fn lines(path: &Path, bad: &mut usize) -> Vec<Value> {
         .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
         .filter_map(|l| {
             let v = serde_json::from_slice(l).ok();
-            *bad += v.is_none() as usize;
+            found.unreadable += v.is_none() as usize;
             v
         })
         .collect()
@@ -144,8 +199,8 @@ fn claude_text(line: &Value) -> Option<String> {
 }
 
 fn read_claude(found: &mut Found, root: &Path) {
-    for f in jsonl_files(root) {
-        for line in lines(&f, &mut found.unreadable) {
+    for f in jsonl_files(root, &mut found.unreadable_files) {
+        for line in lines(&f, found) {
             if let Some(m) = claude_text(&line)
                 .and_then(|t| message(s(&line, "cwd"), s(&line, "sessionId"), "claude", &line, &t))
             {
@@ -156,9 +211,9 @@ fn read_claude(found: &mut Found, root: &Path) {
 }
 
 fn read_codex(found: &mut Found, root: &Path) {
-    for f in jsonl_files(root) {
+    for f in jsonl_files(root, &mut found.unreadable_files) {
         let (mut cwd, mut id) = (String::new(), String::new());
-        for line in lines(&f, &mut found.unreadable) {
+        for line in lines(&f, found) {
             let p = &line["payload"];
             match s(&line, "type") {
                 "session_meta" => {
@@ -187,11 +242,14 @@ fn read_codex(found: &mut Found, root: &Path) {
 /// `repo` or one of its worktrees. Unreadable logs and lines are skipped, never an error.
 pub fn source(id: String, repo: Option<&Path>) -> Source {
     let mut found = Found::default();
-    if let Ok(p) = claude_code::settings_path() {
-        read_claude(&mut found, &p.with_file_name("projects"));
+    let (mut no_claude, mut no_codex) = (false, false);
+    match claude_code::settings_path() {
+        Ok(p) => read_claude(&mut found, &p.with_file_name("projects")),
+        Err(_) => no_claude = true,
     }
-    if let Ok(p) = codex::hooks_path() {
-        read_codex(&mut found, &p.with_file_name("sessions"));
+    match codex::hooks_path() {
+        Ok(p) => read_codex(&mut found, &p.with_file_name("sessions")),
+        Err(_) => no_codex = true,
     }
     let scope = repo.map(Scope::new);
     let keep = |m: &Message| scope.as_ref().is_none_or(|s| s.holds(&m.cwd));
@@ -204,8 +262,32 @@ pub fn source(id: String, repo: Option<&Path>) -> Source {
     };
     let (a, b) = (sessions(&found.claude), sessions(&found.codex));
     let mut label = format!("your messages in {a} Claude Code and {b} Codex sessions");
-    if found.unreadable > 0 {
-        label.push_str(&format!(" (skipped {} unreadable lines)", found.unreadable));
+    let notes = [
+        (
+            found.unreadable,
+            format!(" (skipped {} unreadable lines)", found.unreadable),
+        ),
+        (
+            found.unreadable_files,
+            format!(
+                " (skipped {} unreadable files or folders)",
+                found.unreadable_files
+            ),
+        ),
+        (
+            no_claude as usize,
+            " (Claude Code session dir not found)".into(),
+        ),
+        (no_codex as usize, " (Codex session dir not found)".into()),
+        (
+            scope.as_ref().is_some_and(|s| !s.worktrees_listed) as usize,
+            " (worktree list unavailable)".into(),
+        ),
+    ];
+    for (n, text) in notes {
+        if n > 0 {
+            label.push_str(&text);
+        }
     }
     let items = found
         .claude

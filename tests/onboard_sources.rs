@@ -314,3 +314,134 @@ fn a_git_worktree_elsewhere_and_a_removed_sibling_worktree_belong_to_the_repo() 
     assert!(text.contains("from a removed worktree"), "{text}");
     assert!(!text.contains("unrelated"), "{text}");
 }
+
+#[test]
+fn an_unrelated_sibling_repo_is_not_counted_but_a_real_worktree_sibling_is() {
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    common::write(&r, "a.txt", "a");
+    common::commit_all(&r, "first");
+    let wt = sb.root.join("shop-wt");
+    git(&r, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+    let site = sb.root.join("shopping-site");
+    fs::create_dir_all(&site).unwrap();
+    git(&site, &["init", "-q"]);
+    write_claude_log(
+        &sb,
+        "-shop/a.jsonl",
+        &[
+            claude_user(&path(&wt), "aaaaaaaa-1", "from shop-wt"),
+            claude_user(&path(&site), "aaaaaaaa-2", "other site note"),
+        ],
+    );
+    let text = chunk_text(&mut client(&sb), &r, "sessions:shop");
+    assert!(text.contains("from shop-wt"), "{text}");
+    assert!(!text.contains("other site note"), "{text}");
+}
+
+#[cfg(unix)]
+fn running_as_root() -> bool {
+    unsafe { libc::geteuid() == 0 }
+}
+
+#[cfg(unix)]
+fn deny(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o000)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_session_file_is_named_in_the_label() {
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    write_claude_log(
+        &sb,
+        "-shop/a.jsonl",
+        &[claude_user(&path(&r), "aaaaaaaa-1", "x")],
+    );
+    deny(&sb.root.join("claude/projects/-shop/a.jsonl"));
+    let v = list(&mut client(&sb), "shop", &r);
+    assert!(
+        source(&v, "sessions:shop")["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("(skipped 1 unreadable files or folders)"),
+        "{v}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_session_folder_is_named_in_the_label() {
+    if running_as_root() {
+        return;
+    }
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    write_claude_log(
+        &sb,
+        "-shop/a.jsonl",
+        &[claude_user(&path(&r), "aaaaaaaa-1", "x")],
+    );
+    deny(&sb.root.join("claude/projects/-shop"));
+    let v = list(&mut client(&sb), "shop", &r);
+    let label = source(&v, "sessions:shop")["label"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Let the sandbox clean up.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        sb.root.join("claude/projects/-shop"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(
+        label.ends_with("(skipped 1 unreadable files or folders)"),
+        "{label}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_full_gh_page_is_labelled_as_capped() {
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    let prs: Vec<Value> = (1..=1000)
+        .map(
+            |n| json!({"number": n, "title": "t", "body": "", "createdAt": "2026-01-02T00:00:00Z"}),
+        )
+        .collect();
+    fs::write(sb.root.join("prs.json"), Value::Array(prs).to_string()).unwrap();
+    write_gh_stub(
+        &sb.root.join("bin"),
+        &format!(
+            "case \"$1\" in auth) exit 0;; pr) cat '{}';; issue) echo '[]';; esac",
+            sb.root.join("prs.json").display()
+        ),
+    );
+    let v = list(&mut client(&sb), "shop", &r);
+    assert_eq!(
+        source(&v, "github:shop")["label"],
+        "GitHub PRs and issues (1000 PRs, 0 issues) (capped at 1000)"
+    );
+}
+
+#[test]
+fn a_repo_that_is_not_a_git_repo_says_the_worktree_list_is_unavailable() {
+    let sb = Sandbox::new();
+    let plain = sb.root.join("shop");
+    fs::create_dir_all(&plain).unwrap();
+    let v = list(&mut client(&sb), "shop", &plain);
+    assert!(
+        source(&v, "sessions:shop")["label"]
+            .as_str()
+            .unwrap()
+            .ends_with("(worktree list unavailable)"),
+        "{v}"
+    );
+}
