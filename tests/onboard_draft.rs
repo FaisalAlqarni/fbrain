@@ -209,3 +209,51 @@ fn the_onboard_prompt_names_the_scope() {
     let text = msgs[0]["content"]["text"].as_str().unwrap();
     assert!(text.contains("onboard") && text.contains("shop"), "{text}");
 }
+
+#[test]
+fn a_repo_mapped_to_another_project_is_refused() {
+    let sb = Sandbox::new();
+    let b = brain(&sb, false);
+    let r = repo(&sb);
+    let canon = fs::canonicalize(&r).unwrap();
+    let toml = b.join(".fbrain.toml");
+    let mut cfg = fs::read_to_string(&toml).unwrap();
+    cfg.push_str(&format!(
+        "\n[projects.other]\nrepos = [{:?}]\n",
+        canon.to_str().unwrap()
+    ));
+    fs::write(&toml, cfg).unwrap();
+    let e = client(&sb, &b, &[]).call(
+        "onboard",
+        json!({"scope": "shop", "repo": r, "consent": []}),
+    );
+    assert_eq!(e["isError"], true, "{e}");
+    assert_eq!(
+        e["content"][0]["text"],
+        format!(
+            "repo {} is already mapped to project other",
+            canon.display()
+        )
+    );
+}
+
+#[test]
+fn map_repo_holds_the_canonical_repo_path() {
+    let sb = Sandbox::new();
+    let b = brain(&sb, false);
+    let r = repo(&sb);
+    let odd = format!("{}/./", r.display());
+    let mut c = client(&sb, &b, &[]);
+    let v = c.ok(
+        "onboard",
+        json!({"scope": "shop", "repo": odd, "consent": []}),
+    );
+    let canon = fs::canonicalize(&r).unwrap();
+    assert_eq!(v["repo"], canon.display().to_string());
+    let p = propose_brief(&mut c);
+    let text = proposal_text(&b, p["id"].as_str().unwrap());
+    assert!(
+        text.contains(&format!("map_repo: {}", canon.display())),
+        "{text}"
+    );
+}

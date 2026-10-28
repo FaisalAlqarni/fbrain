@@ -483,6 +483,22 @@ impl Fbrain {
     }
 }
 
+/// The project other than `project` whose mapped repos include `canon`, if any.
+fn mapped_to_other(brain: &Brain, project: &str, canon: &str) -> Option<String> {
+    brain
+        .config
+        .projects
+        .0
+        .iter()
+        .filter(|(name, _)| name != project)
+        .find(|(_, repos)| {
+            repos
+                .iter()
+                .any(|r| std::fs::canonicalize(r).is_ok_and(|c| config::plain_path(&c) == canon))
+        })
+        .map(|(name, _)| name.clone())
+}
+
 /// One user message that starts onboarding for `scope`.
 fn onboard_message(scope: &str) -> Vec<PromptMessage> {
     let repo = if matches!(scope, "me" | "review") {
@@ -784,6 +800,17 @@ impl Fbrain {
         }
         let scope = Scope::parse(&p.scope)?;
         let (brain, _) = self.brain()?;
+        let mut p = p;
+        if let (Scope::Project(name), Some(repo)) = (&scope, &p.repo) {
+            // A repo that does not exist is left as given; collecting its sources fails on it.
+            if let Ok(canon) = std::fs::canonicalize(repo) {
+                let canon = config::plain_path(&canon);
+                if let Some(other) = mapped_to_other(&brain, name, &canon) {
+                    bail!("repo {canon} is already mapped to project {other}");
+                }
+                p.repo = Some(canon);
+            }
+        }
         let key = (scope.clone(), p.repo.clone());
         let mut kept = lock(&self.onboard);
         if !kept.contains_key(&key) {
