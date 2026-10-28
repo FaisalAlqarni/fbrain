@@ -63,7 +63,10 @@ fn a_project_lists_docs_then_git_with_counts() {
         .iter()
         .map(|s| s["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["docs:shop", "git:shop"]);
+    assert_eq!(
+        ids,
+        ["docs:shop", "git:shop", "sessions:shop", "github:shop"]
+    );
     assert_eq!(source(&v, "git:shop")["items"], 3);
     assert_eq!(source(&v, "docs:shop")["items"], 1);
     assert_eq!(source(&v, "docs:shop")["kind"], "docs");

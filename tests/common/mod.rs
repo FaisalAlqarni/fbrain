@@ -44,6 +44,7 @@ impl Sandbox {
         for tool in ["claude", "codex", "opencode"] {
             write_stub(&root.join("bin"), tool);
         }
+        write_gh_stub(&root.join("bin"), "exit 1");
         Sandbox { _tmp: tmp, root }
     }
 
@@ -354,6 +355,55 @@ fn write_stub(bin: &Path, tool: &str) {
         format!("@echo off\r\n>> \"%FBRAIN_STUB_LOG%\" echo {tool} %*\r\n"),
     )
     .unwrap();
+}
+
+/// A `gh` on PATH that runs `body` (shell on unix, batch on Windows). The default fails every call.
+#[cfg(unix)]
+pub fn write_gh_stub(bin: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = bin.join("gh");
+    fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(windows)]
+pub fn write_gh_stub(bin: &Path, body: &str) {
+    fs::write(bin.join("gh.cmd"), format!("@echo off\r\n{body}\r\n")).unwrap();
+}
+
+/// A Claude Code `user` line typed by the owner.
+pub fn claude_user(cwd: &str, session: &str, text: &str) -> String {
+    json!({"type": "user", "cwd": cwd, "sessionId": session, "timestamp": "2026-03-04T10:00:00Z",
+           "message": {"role": "user", "content": text}})
+    .to_string()
+}
+
+/// Writes `lines` verbatim as `<CLAUDE_CONFIG_DIR>/projects/<rel>`.
+pub fn write_claude_log(sb: &Sandbox, rel: &str, lines: &[String]) {
+    write(&sb.root.join("claude/projects"), rel, &lines.join("\n"));
+}
+
+/// Writes a Codex rollout: a `session_meta` line, then one message per `(role, text)`.
+pub fn write_codex_log(sb: &Sandbox, rel: &str, id: &str, cwd: &str, msgs: &[(&str, &str)]) {
+    let mut lines = vec![
+        json!({"type": "session_meta", "timestamp": "2026-03-05T10:00:00Z",
+        "payload": {"id": id, "cwd": cwd}})
+        .to_string(),
+    ];
+    for (role, text) in msgs {
+        let kind = if *role == "user" {
+            "input_text"
+        } else {
+            "output_text"
+        };
+        lines.push(
+            json!({"type": "response_item", "timestamp": "2026-03-05T10:00:01Z",
+                   "payload": {"type": "message", "role": role,
+                               "content": [{"type": kind, "text": text}]}})
+            .to_string(),
+        );
+    }
+    write(&sb.root.join("codex/sessions"), rel, &lines.join("\n"));
 }
 
 /// The `fbrain` binary: Cargo's path in this package's tests, else the one next to the test binary

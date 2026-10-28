@@ -156,11 +156,20 @@ fn git_log(project: &str, repo: &Path) -> Source {
     }
 }
 
-fn project_sources(project: &str, repo: &Path) -> Result<Vec<Source>> {
+/// Docs, git, then (for a single project) its sessions, then GitHub.
+fn project_sources(project: &str, repo: &Path, sessions: bool) -> Result<Vec<Source>> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("cannot read repo {}", repo.display()))?;
-    Ok(vec![docs(project, &repo), git_log(project, &repo)])
+    let mut out = vec![docs(project, &repo), git_log(project, &repo)];
+    if sessions {
+        out.push(super::sessions::source(
+            format!("sessions:{project}"),
+            Some(&repo),
+        ));
+    }
+    out.push(super::github::source(format!("github:{project}"), &repo));
+    Ok(out)
 }
 
 /// The sources for `scope`: docs and git for one project (`repo`, else its mapped repo) or for
@@ -172,13 +181,13 @@ pub fn collect(brain: &Brain, scope: &Scope, repo: Option<&Path>) -> Result<Vec<
             let repo: PathBuf = interview::repo_for(brain, p, repo).with_context(|| {
                 format!("project {p} has no mapped repo; pass repo with the repo path")
             })?;
-            project_sources(p, &repo)
+            project_sources(p, &repo, true)
         }
         Scope::Me => {
-            let mut out = Vec::new();
+            let mut out = vec![super::sessions::source("sessions:all".into(), None)];
             for (p, _) in &brain.config.projects.0 {
                 if let Some(repo) = interview::repo_for(brain, p, None) {
-                    out.extend(project_sources(p, &repo)?);
+                    out.extend(project_sources(p, &repo, false)?);
                 }
             }
             Ok(out)
