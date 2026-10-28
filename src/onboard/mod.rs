@@ -7,7 +7,7 @@ pub mod sources;
 
 pub use chunk::{chunks, Cache, Chunk, SUMMARISE};
 pub use redact::redact;
-pub use session::{chunk_tokens, Session};
+pub use session::{chunk_tokens, done_reply, pages, Session, DRAFT};
 pub use sources::{collect, Item, Source, SourceKind};
 
 use crate::interview;

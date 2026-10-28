@@ -112,6 +112,7 @@ fn tools_list_has_exactly_the_six_tools_with_their_hints() {
             "get",
             "health",
             "onboard",
+            "onboard_page",
             "onboard_summary",
             "propose",
             "search"

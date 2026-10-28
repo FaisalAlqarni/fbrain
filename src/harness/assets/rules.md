@@ -6,5 +6,5 @@
 - Do not use fbrain for code search. semble owns code search.
 - At the end of substantial work, or when asked, propose the lessons, decisions and status changes from the session.
 - When you find a gap or a contradiction between the brain and the code or what Faisal says, ask Faisal one short question and propose the answer.
-- For a new project or repo with no brief, suggest `fbrain interview <project>`.
+- For a new project or repo with no brief, suggest the fbrain onboard prompt (in Claude Code: /mcp__fbrain__onboard <project>) or call the onboard tool for that project.
 - These rules rely on you following them. fbrain cannot stop a process that has shell access.

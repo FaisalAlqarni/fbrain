@@ -2,8 +2,19 @@
 
 use super::chunk::{Cache, Chunk};
 use super::{Scope, SUMMARISE};
-use anyhow::{anyhow, bail, Result};
-use serde_json::{json, Value};
+use crate::brain::Brain;
+use crate::note::Note;
+use crate::search::{self, Surface};
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::{json, Map, Value};
+use std::ops::Range;
+use std::path::Path;
+
+/// Instructions for drafting notes and interviewing the owner.
+pub const DRAFT: &str = include_str!("draft.md");
+
+/// Most characters of summaries in one MCP page (about 20k tokens).
+const PAGE_CHARS: usize = 80_000;
 
 /// Chunk size when nothing overrides it.
 const DEFAULT_CHUNK_TOKENS: usize = 8000;
@@ -80,6 +91,15 @@ impl Session {
         Ok(())
     }
 
+    /// True when every chunk has a summary.
+    pub fn is_done(&self) -> bool {
+        self.next >= self.chunks.len()
+    }
+
+    pub fn summaries(&self) -> &[(String, usize, String)] {
+        &self.summaries
+    }
+
     fn cursor(&self) -> String {
         format!("{}:{}", self.nonce, self.next)
     }
@@ -87,12 +107,7 @@ impl Session {
     /// The pending chunk, or all summaries when none is left.
     pub fn reply(&self, first: bool) -> Result<Value> {
         let Some(c) = self.chunks.get(self.next) else {
-            let all: Vec<Value> = self
-                .summaries
-                .iter()
-                .map(|(source, n, summary)| json!({"source": source, "n": n, "summary": summary}))
-                .collect();
-            return Ok(json!({"done": true, "summaries": all}));
+            return Ok(json!({"done": true, "summaries": summaries_json(&self.summaries)}));
         };
         let mut v = json!({
             "cursor": self.cursor(),
@@ -113,4 +128,79 @@ pub fn check_consent(consent: &[String], known: &[&str]) -> Result<()> {
         bail!("unknown source id: {bad}");
     }
     Ok(())
+}
+
+fn summaries_json(summaries: &[(String, usize, String)]) -> Vec<Value> {
+    summaries
+        .iter()
+        .map(|(source, n, summary)| json!({"source": source, "n": n, "summary": summary}))
+        .collect()
+}
+
+/// Index ranges that pack the summaries in order into pages of at most `PAGE_CHARS`
+/// characters; one empty page when there are none.
+pub fn pages(summaries: &[(String, usize, String)]) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (i, (_, _, s)) in summaries.iter().enumerate() {
+        let len = s.chars().count();
+        if i > start && used + len > PAGE_CHARS {
+            out.push(start..i);
+            (start, used) = (i, 0);
+        }
+        used += len;
+    }
+    out.push(start..summaries.len());
+    out
+}
+
+/// What the agent needs to draft: all summaries, the existing notes for the scope and their
+/// paths. A note `search::expose` hides from MCP is left out.
+pub fn done_reply(
+    brain: &Brain,
+    scope: &Scope,
+    repo: Option<&Path>,
+    summaries: &[(String, usize, String)],
+) -> Result<Value> {
+    let (bodies, dirs): (Vec<String>, Vec<String>) = match scope {
+        Scope::Me => (
+            vec!["ME.md".into(), "me/Patterns.md".into()],
+            vec!["me/".into()],
+        ),
+        Scope::Project(p) => (
+            vec![format!("projects/{p}/BRIEF.md")],
+            vec![
+                format!("projects/{p}/decisions/"),
+                format!("projects/{p}/work-log/"),
+            ],
+        ),
+        Scope::Review => (Vec::new(), Vec::new()),
+    };
+    let mut notes = Map::new();
+    let mut paths = Vec::new();
+    for n in brain.notes()? {
+        let in_dir = dirs.iter().any(|d| n.rel_path.starts_with(d));
+        if !in_dir && !bodies.contains(&n.rel_path) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&n.abs_path)
+            .with_context(|| format!("cannot read {}", n.rel_path))?;
+        let note = Note::parse(&n.rel_path, &text);
+        if !search::expose(&note, Surface::Mcp) {
+            continue;
+        }
+        if bodies.contains(&n.rel_path) {
+            notes.insert(n.rel_path.clone(), Value::String(note.body));
+        }
+        if in_dir {
+            paths.push(n.rel_path);
+        }
+    }
+    Ok(json!({
+        "done": true,
+        "summaries": summaries_json(summaries),
+        "notes": notes,
+        "paths": paths,
+        "repo": repo.map(crate::config::plain_path),
+    }))
 }

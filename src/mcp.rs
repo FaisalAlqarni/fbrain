@@ -5,20 +5,27 @@
 use crate::brain::Brain;
 use crate::config;
 use crate::index::{embed, Index};
+use crate::note::FmValue;
 use crate::onboard::{self, Scope, Source};
 use crate::proposals::{self, Op, ProposalInput};
 use crate::search::{self, Filter, Hit, Query, Surface};
 use crate::serve::{self, EmbedKind};
 use anyhow::{bail, Context, Result};
+use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
-use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResult, ContentBlock, PromptMessage, Role, ServerCapabilities, ServerConfig,
+};
 use rmcp::schemars::{self, JsonSchema};
 use rmcp::service::RequestContext;
-use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler, ServiceExt};
+use rmcp::{
+    prompt, prompt_handler, prompt_router, tool, tool_handler, tool_router, RoleServer,
+    ServerHandler, ServiceExt,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -93,6 +100,18 @@ struct OnboardSummaryParams {
     cursor: String,
     /// Your summary of the chunk that reply held.
     summary: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OnboardPageParams {
+    /// A page number from 2 to `pages` of the done reply.
+    page: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OnboardPromptArgs {
+    /// `me` (default) or a project name.
+    scope: Option<String>,
 }
 
 impl JsonSchema for Op {
@@ -338,6 +357,8 @@ impl Resident {
     }
 }
 
+/// The scope and repo of an onboarding session.
+type OnboardingContext = (Scope, Option<PathBuf>);
 type OnboardCache = HashMap<(Scope, Option<String>), Vec<Source>>;
 
 #[derive(Clone)]
@@ -348,7 +369,10 @@ struct Fbrain {
     onboard: Arc<Mutex<OnboardCache>>,
     /// The running onboarding session of this connection; a new `onboard` with consent replaces it.
     session: Arc<Mutex<Option<onboard::Session>>>,
+    /// The scope and repo of the onboarding session, so a BRIEF proposed in it maps its repo.
+    onboarding: Arc<Mutex<Option<OnboardingContext>>>,
     tool_router: ToolRouter<Fbrain>,
+    prompt_router: PromptRouter<Fbrain>,
 }
 
 /// The MCP client's name, cut to a safe length; `mcp` when it gave none.
@@ -444,6 +468,13 @@ impl Fbrain {
         blocking(move || me.do_onboard_summary(p)).await
     }
 
+    /// Read page 2 or later of the summaries when the done reply says `pages` is more than 1.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn onboard_page(&self, Parameters(p): Parameters<OnboardPageParams>) -> CallToolResult {
+        let me = self.clone();
+        blocking(move || me.do_onboard_page(p)).await
+    }
+
     /// Report the brain, note count, resident process, model, index age and a timed search.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn health(&self) -> CallToolResult {
@@ -452,10 +483,48 @@ impl Fbrain {
     }
 }
 
+/// One user message that starts onboarding for `scope`.
+fn onboard_message(scope: &str) -> Vec<PromptMessage> {
+    let repo = if matches!(scope, "me" | "review") {
+        ""
+    } else {
+        ", with repo set to the current working directory"
+    };
+    vec![PromptMessage::new_text(
+        Role::User,
+        format!(
+            "Call the fbrain onboard tool with scope \"{scope}\"{repo}. Follow the instructions \
+             and next steps it returns."
+        ),
+    )]
+}
+
+#[prompt_router]
+impl Fbrain {
+    /// Draft notes about you, or about one project, from your repos and history.
+    #[prompt(name = "onboard")]
+    fn onboard_prompt(&self, Parameters(a): Parameters<OnboardPromptArgs>) -> Vec<PromptMessage> {
+        onboard_message(a.scope.as_deref().unwrap_or("me"))
+    }
+
+    /// Review stale notes against the history since they were written.
+    #[prompt(name = "review")]
+    fn review_prompt(&self) -> Vec<PromptMessage> {
+        onboard_message("review")
+    }
+}
+
 #[tool_handler(router = self.tool_router)]
+#[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for Fbrain {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build(),
+        )
+        .with_instructions(
             "Search and read the user's notes, decisions and memory with search and get. \
                  Record a lesson, decision or status change with propose; it goes to an inbox \
                  and only the user approves it. Do not use this for code search. To draft notes about the user or a project, \
@@ -590,6 +659,7 @@ impl Fbrain {
             rationale: p.rationale,
             extra: Vec::new(),
         };
+        let input = self.with_map_repo(input);
         let input = proposals::check(&brain, input)?;
         // The resident process refreshes the embedded cache; this process only reads it.
         // Whatever keeps the check keyword-only is recorded, never dropped.
@@ -640,6 +710,63 @@ impl Fbrain {
         ))
     }
 
+    pub(crate) fn set_onboarding(&self, scope: Scope, repo: Option<PathBuf>) {
+        *lock(&self.onboarding) = Some((scope, repo));
+    }
+
+    /// Adds `map_repo` to a BRIEF proposal for the project of the onboarding session.
+    fn with_map_repo(&self, mut input: ProposalInput) -> ProposalInput {
+        if let Some((Scope::Project(p), Some(repo))) = &*lock(&self.onboarding) {
+            if matches!(input.op, Op::Add | Op::Update)
+                && input.target == format!("projects/{p}/BRIEF.md")
+            {
+                input
+                    .extra
+                    .push(("map_repo".into(), FmValue::Str(config::plain_path(repo))));
+            }
+        }
+        input
+    }
+
+    /// The next chunk, or after the last one the done reply: page 1 of the summaries, the
+    /// existing notes and the drafting instructions.
+    fn onboard_reply(&self, session: &onboard::Session, first: bool) -> Result<Value> {
+        if !session.is_done() {
+            return session.reply(first);
+        }
+        let (brain, _) = self.brain()?;
+        let repo = session.repo.as_deref().map(Path::new);
+        let mut v = onboard::done_reply(&brain, &session.scope, repo, session.summaries())?;
+        let pages = onboard::pages(session.summaries());
+        v["summaries"] = Value::Array(
+            v["summaries"]
+                .as_array()
+                .map_or_else(Vec::new, |all| all[pages[0].clone()].to_vec()),
+        );
+        v["instructions"] = json!(onboard::DRAFT);
+        v["page"] = json!(1);
+        v["pages"] = json!(pages.len());
+        Ok(v)
+    }
+
+    fn do_onboard_page(&self, p: OnboardPageParams) -> Result<Value> {
+        let held = lock(&self.session);
+        let session = held
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no onboarding session; call onboard first"))?;
+        let pages = onboard::pages(session.summaries());
+        let range = p
+            .page
+            .checked_sub(1)
+            .and_then(|i| pages.get(i))
+            .ok_or_else(|| anyhow::anyhow!("no page {}; pages are 1 to {}", p.page, pages.len()))?;
+        let summaries: Vec<Value> = session.summaries()[range.clone()]
+            .iter()
+            .map(|(source, n, summary)| json!({"source": source, "n": n, "summary": summary}))
+            .collect();
+        Ok(json!({"page": p.page, "pages": pages.len(), "summaries": summaries}))
+    }
+
     fn do_onboard_summary(&self, p: OnboardSummaryParams) -> Result<Value> {
         check_len("summary", &p.summary, MAX_SUMMARY)?;
         let mut held = lock(&self.session);
@@ -647,7 +774,7 @@ impl Fbrain {
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("unknown cursor; call onboard again"))?;
         session.answer(&p.cursor, &p.summary, &onboard::Cache::open()?)?;
-        session.reply(false)
+        self.onboard_reply(session, false)
     }
 
     fn do_onboard(&self, p: OnboardParams, model: String) -> Result<Value> {
@@ -673,9 +800,16 @@ impl Fbrain {
                 .cloned()
                 .collect();
             let chunks = onboard::chunks(&allowed, onboard::chunk_tokens());
-            let session =
-                onboard::Session::start(scope, p.repo, chunks, model, &onboard::Cache::open()?)?;
-            let reply = session.reply(true)?;
+            let repo = p.repo.as_deref().map(PathBuf::from);
+            let session = onboard::Session::start(
+                scope.clone(),
+                p.repo,
+                chunks,
+                model,
+                &onboard::Cache::open()?,
+            )?;
+            let reply = self.onboard_reply(&session, true)?;
+            self.set_onboarding(scope, repo);
             *lock(&self.session) = Some(session);
             return Ok(reply);
         }
@@ -768,7 +902,9 @@ pub fn run(brain_arg: Option<&str>) -> Result<()> {
         resident: Arc::new(Resident::new()),
         onboard: Arc::default(),
         session: Arc::default(),
+        onboarding: Arc::default(),
         tool_router: Fbrain::tool_router(),
+        prompt_router: Fbrain::prompt_router(),
     };
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
