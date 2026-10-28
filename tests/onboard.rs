@@ -1,6 +1,6 @@
 mod common;
 
-use common::Sandbox;
+use common::{commit_all, git, write, Sandbox};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,37 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Std;
 
 const STUB: &str = "# Me\n\n<!-- fbrain:init-stub -->\n";
-
-fn git(dir: &Path, args: &[&str]) {
-    let out = Std::new("git")
-        .current_dir(dir)
-        .args(args)
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
-        .env("GIT_CONFIG_VALUE_0", "false")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-fn write(root: &Path, rel: &str, text: &str) {
-    let p = root.join(rel);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, text).unwrap();
-}
-
-fn commit_all(dir: &Path, msg: &str) {
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", msg]);
-}
 
 /// A Ruby repo with a README, a CONTEXT.md, a docs folder and 5 commits.
 fn ruby_repo(sb: &Sandbox, name: &str) -> PathBuf {

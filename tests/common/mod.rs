@@ -2,8 +2,14 @@
 #![allow(dead_code)]
 
 use assert_cmd::Command;
+use serde_json::{json, Value};
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command as Std;
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 use tempfile::TempDir;
 
 pub struct Sandbox {
@@ -359,4 +365,134 @@ fn fbrain_exe() -> PathBuf {
     p.pop();
     p.pop();
     p.join(format!("fbrain{}", std::env::consts::EXE_SUFFIX))
+}
+
+pub fn git(dir: &Path, args: &[&str]) {
+    let out = Std::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+pub fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, text).unwrap();
+}
+
+pub fn commit_all(dir: &Path, msg: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", msg]);
+}
+
+pub struct Mcp {
+    pub child: Child,
+    stdin: ChildStdin,
+    rx: Receiver<Value>,
+    next: u64,
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Mcp {
+    pub fn spawn(sb: &Sandbox, brain: &Path, env: &[(&str, &str)]) -> Mcp {
+        let mut cmd = sb.std_cmd();
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
+            .arg("--brain")
+            .arg(brain)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let _ = tx.send(v);
+                }
+            }
+        });
+        Mcp {
+            child,
+            stdin,
+            rx,
+            next: 1,
+        }
+    }
+
+    pub fn send(&mut self, v: Value) {
+        writeln!(self.stdin, "{v}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The response to a request; notifications from the server are skipped.
+    pub fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let v = self
+                .rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("no reply from fbrain mcp");
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    pub fn initialize(&mut self, client: &str) -> Value {
+        let r = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": client, "version": "1.0"},
+            }),
+        );
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        r
+    }
+
+    /// `result` of a tool call, whatever its `isError`.
+    pub fn call(&mut self, tool: &str, args: Value) -> Value {
+        let r = self.request("tools/call", json!({"name": tool, "arguments": args}));
+        assert!(r["error"].is_null(), "{r}");
+        r["result"].clone()
+    }
+
+    /// The structured payload of a successful call.
+    pub fn ok(&mut self, tool: &str, args: Value) -> Value {
+        let r = self.call(tool, args);
+        assert!(r["isError"] != true, "{r}");
+        match r.get("structuredContent") {
+            Some(v) if !v.is_null() => v.clone(),
+            _ => serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap(),
+        }
+    }
 }

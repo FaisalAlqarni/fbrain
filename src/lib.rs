@@ -10,6 +10,7 @@ pub mod links;
 pub mod lint;
 pub mod mcp;
 pub mod note;
+pub mod onboard;
 pub mod proposals;
 pub mod review;
 pub mod search;

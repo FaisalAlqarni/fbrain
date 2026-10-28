@@ -5,6 +5,7 @@
 use crate::brain::Brain;
 use crate::config;
 use crate::index::{embed, Index};
+use crate::onboard::{self, Scope, Source};
 use crate::proposals::{self, Op, ProposalInput};
 use crate::search::{self, Filter, Hit, Query, Surface};
 use crate::serve::{self, EmbedKind};
@@ -16,6 +17,8 @@ use rmcp::service::RequestContext;
 use rmcp::{tool, tool_handler, tool_router, RoleServer, ServerHandler, ServiceExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -71,6 +74,16 @@ struct ProposeParams {
     source: String,
     /// With `supersede`: the note being replaced.
     supersedes: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OnboardParams {
+    /// `me`, `review`, or a project name.
+    scope: String,
+    /// For a project: the path of its repo, when it is not mapped in the brain.
+    repo: Option<String>,
+    /// The ids of the sources the owner allowed.
+    consent: Option<Vec<String>>,
 }
 
 impl JsonSchema for Op {
@@ -316,10 +329,14 @@ impl Resident {
     }
 }
 
+type OnboardCache = HashMap<(Scope, Option<String>), Vec<Source>>;
+
 #[derive(Clone)]
 struct Fbrain {
     brain_arg: Option<String>,
     resident: Arc<Resident>,
+    /// Sources collected on this connection, by `(scope, repo)`, so a later call reuses them.
+    onboard: Arc<Mutex<OnboardCache>>,
     tool_router: ToolRouter<Fbrain>,
 }
 
@@ -388,6 +405,14 @@ impl Fbrain {
         blocking(move || me.do_propose(p, by)).await
     }
 
+    /// Start onboarding: list the sources fbrain would read for a scope, with sizes. Show the
+    /// list to the owner before anything is used.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn onboard(&self, Parameters(p): Parameters<OnboardParams>) -> CallToolResult {
+        let me = self.clone();
+        blocking(move || me.do_onboard(p)).await
+    }
+
     /// Report the brain, note count, resident process, model, index age and a timed search.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn health(&self) -> CallToolResult {
@@ -402,7 +427,8 @@ impl ServerHandler for Fbrain {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "Search and read the user's notes, decisions and memory with search and get. \
                  Record a lesson, decision or status change with propose; it goes to an inbox \
-                 and only the user approves it. Do not use this for code search.",
+                 and only the user approves it. Do not use this for code search. To draft notes about the user or a project, \
+                 call onboard and show its source list to the user.",
         )
     }
 }
@@ -583,6 +609,39 @@ impl Fbrain {
         ))
     }
 
+    fn do_onboard(&self, p: OnboardParams) -> Result<Value> {
+        check_len("scope", &p.scope, MAX_TEXT)?;
+        if let Some(r) = &p.repo {
+            check_len("repo", r, MAX_TEXT)?;
+        }
+        if p.consent.is_some() {
+            bail!("consent is not available yet");
+        }
+        let scope = Scope::parse(&p.scope)?;
+        let (brain, _) = self.brain()?;
+        let key = (scope.clone(), p.repo.clone());
+        let mut kept = lock(&self.onboard);
+        if !kept.contains_key(&key) {
+            let sources = onboard::collect(&brain, &scope, p.repo.as_deref().map(Path::new))?;
+            kept.insert(key.clone(), sources);
+        }
+        let sources: Vec<Value> = kept[&key]
+            .iter()
+            .map(|s| {
+                json!({"id": s.id, "kind": s.kind, "label": s.label,
+                       "bytes": s.bytes(), "items": s.items.len()})
+            })
+            .collect();
+        Ok(json!({
+            "scope": p.scope,
+            "sources": sources,
+            "next": "Show the owner every source with its size, and say that the sources they \
+                     allow will be sent to your model. Present every sessions:* source as off \
+                     unless the owner turns it on. Then call onboard again with consent set to \
+                     the ids the owner chose.",
+        }))
+    }
+
     fn do_health(&self) -> Result<Value> {
         let (brain, name) = self.brain()?;
         let cache = config::cache_dir()?;
@@ -653,6 +712,7 @@ pub fn run(brain_arg: Option<&str>) -> Result<()> {
     let server = Fbrain {
         brain_arg: brain_arg.map(str::to_string),
         resident: Arc::new(Resident::new()),
+        onboard: Arc::default(),
         tool_router: Fbrain::tool_router(),
     };
     let rt = tokio::runtime::Builder::new_current_thread()

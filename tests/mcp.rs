@@ -1,115 +1,15 @@
 //! `fbrain mcp` over stdio: a test client speaks JSON-RPC to the real binary.
 mod common;
 
-use common::Sandbox;
+use common::{Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
-use std::sync::mpsc::{channel, Receiver};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 const TEST_MODEL: &str = "google/embeddinggemma-300m";
-
-struct Mcp {
-    child: Child,
-    stdin: ChildStdin,
-    rx: Receiver<Value>,
-    next: u64,
-}
-
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Mcp {
-    fn spawn(sb: &Sandbox, brain: &Path, env: &[(&str, &str)]) -> Mcp {
-        let mut cmd = sb.std_cmd();
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        let mut child = cmd
-            .arg("--brain")
-            .arg(brain)
-            .arg("mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let out = child.stdout.take().unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                    let _ = tx.send(v);
-                }
-            }
-        });
-        Mcp {
-            child,
-            stdin,
-            rx,
-            next: 1,
-        }
-    }
-
-    fn send(&mut self, v: Value) {
-        writeln!(self.stdin, "{v}").unwrap();
-        self.stdin.flush().unwrap();
-    }
-
-    /// The response to a request; notifications from the server are skipped.
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next;
-        self.next += 1;
-        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
-        loop {
-            let v = self
-                .rx
-                .recv_timeout(Duration::from_secs(60))
-                .expect("no reply from fbrain mcp");
-            if v["id"] == id {
-                return v;
-            }
-        }
-    }
-
-    fn initialize(&mut self, client: &str) -> Value {
-        let r = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": client, "version": "1.0"},
-            }),
-        );
-        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
-        r
-    }
-
-    /// `result` of a tool call, whatever its `isError`.
-    fn call(&mut self, tool: &str, args: Value) -> Value {
-        let r = self.request("tools/call", json!({"name": tool, "arguments": args}));
-        assert!(r["error"].is_null(), "{r}");
-        r["result"].clone()
-    }
-
-    /// The structured payload of a successful call.
-    fn ok(&mut self, tool: &str, args: Value) -> Value {
-        let r = self.call(tool, args);
-        assert!(r["isError"] != true, "{r}");
-        match r.get("structuredContent") {
-            Some(v) if !v.is_null() => v.clone(),
-            _ => serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap(),
-        }
-    }
-}
 
 fn reason(r: &Value) -> String {
     r["semantic_reason"].as_str().unwrap_or("").to_string()
@@ -194,7 +94,7 @@ fn note_count(b: &Path) -> usize {
 }
 
 #[test]
-fn tools_list_has_exactly_the_four_tools_with_their_hints() {
+fn tools_list_has_exactly_the_five_tools_with_their_hints() {
     let sb = Sandbox::new();
     let mut c = Mcp::spawn(&sb, &brain(&sb), &[]);
     let init = c.initialize("test-client");
@@ -206,7 +106,7 @@ fn tools_list_has_exactly_the_four_tools_with_their_hints() {
     let tools = list["result"]["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["get", "health", "propose", "search"]);
+    assert_eq!(names, ["get", "health", "onboard", "propose", "search"]);
     let hint = |name: &str, key: &str| {
         tools.iter().find(|t| t["name"] == name).unwrap()["annotations"][key].clone()
     };

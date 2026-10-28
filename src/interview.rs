@@ -23,7 +23,7 @@ const DIRS_MAX: usize = 8;
 const WALK_MAX: usize = 20_000;
 const LOG_MAX: &str = "100000";
 const TOUCH_COMMITS: &str = "500";
-const CONTEXT_NAMES: [&str; 6] = [
+pub(crate) const CONTEXT_NAMES: [&str; 6] = [
     "CONTEXT.md",
     "CLAUDE.md",
     "AGENTS.md",
@@ -31,13 +31,15 @@ const CONTEXT_NAMES: [&str; 6] = [
     ".cursorrules",
     ".github/copilot-instructions.md",
 ];
-const README_NAMES: [&str; 5] = [
+pub(crate) const README_NAMES: [&str; 5] = [
     "README.md",
     "README",
     "Readme.md",
     "readme.md",
     "README.rst",
 ];
+/// Folders the repo walkers do not enter.
+pub(crate) const SKIP_DIRS: [&str; 5] = ["node_modules", "target", "vendor", "dist", "build"];
 /// Extensions that say nothing about the stack.
 const NOT_CODE: [&str; 9] = [
     "md", "txt", "lock", "json", "svg", "png", "jpg", "jpeg", "gif",
@@ -120,7 +122,7 @@ impl Answers {
 }
 
 /// A name that is safe as a folder and as a `.fbrain.toml` key.
-fn project_name(repo: &Path) -> String {
+pub(crate) fn project_name(repo: &Path) -> String {
     let raw = repo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -144,7 +146,7 @@ fn project_name(repo: &Path) -> String {
 }
 
 /// Runs git in `repo` without letting the repo's own config start programs or read a pager.
-fn git(repo: &Path, args: &[&str]) -> Option<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .args([
             "-c",
@@ -205,10 +207,9 @@ pub fn scan_repo(path: &Path) -> Result<Scan> {
     let walk = ignore::WalkBuilder::new(&repo)
         .require_git(false)
         .filter_entry(|e| {
-            !matches!(
-                e.file_name().to_str(),
-                Some("node_modules" | "target" | "vendor" | "dist" | "build")
-            )
+            !e.file_name()
+                .to_str()
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
         })
         .build();
     for e in walk.flatten().take(WALK_MAX) {
@@ -755,7 +756,7 @@ fn body_of(raw: &str) -> String {
     crate::review::split_head(raw).1.replace("\r\n", "\n")
 }
 
-fn check_project(project: &str) -> Result<()> {
+pub(crate) fn check_project(project: &str) -> Result<()> {
     if project.is_empty() || project.starts_with('.') || project.contains(['/', '\\']) {
         bail!("invalid project name: {project}");
     }
@@ -763,7 +764,7 @@ fn check_project(project: &str) -> Result<()> {
 }
 
 /// The repo to scan: `--repo`, else the first existing folder mapped to the project.
-fn repo_for(brain: &Brain, project: &str, repo: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn repo_for(brain: &Brain, project: &str, repo: Option<&Path>) -> Option<PathBuf> {
     repo.map(Path::to_path_buf).or_else(|| {
         brain
             .config
