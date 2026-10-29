@@ -126,7 +126,12 @@ fn jsonl_files(root: &Path, bad: &mut usize) -> Vec<PathBuf> {
     v
 }
 
-/// The parsed lines of `path`; a line that is not JSON adds to `found.unreadable`, a file that
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The parsed lines of `path` that name `"user"` or `session_meta`; one of those that is not JSON
+/// adds to `found.unreadable`, a file that
 /// cannot be read to `found.unreadable_files`.
 fn lines(path: &Path, found: &mut Found) -> Vec<Value> {
     let Ok(bytes) = std::fs::read(path) else {
@@ -136,6 +141,8 @@ fn lines(path: &Path, found: &mut Found) -> Vec<Value> {
     bytes
         .split(|b| *b == b'\n')
         .filter(|l| !l.iter().all(u8::is_ascii_whitespace))
+        // Only owner lines and the Codex header matter; skip the rest before parsing them.
+        .filter(|l| contains(l, b"\"user\"") || contains(l, b"session_meta"))
         .filter_map(|l| {
             let v = serde_json::from_slice(l).ok();
             found.unreadable += v.is_none() as usize;
@@ -158,7 +165,11 @@ fn flag(v: &Value, key: &str) -> bool {
 
 fn message(cwd: &str, session: &str, kind: &str, line: &Value, text: &str) -> Option<Message> {
     let text = text.trim();
-    if text.is_empty() || text.starts_with('<') {
+    // Codex sends the AGENTS.md text as a user message; the owner did not type it.
+    if text.is_empty()
+        || text.starts_with('<')
+        || (kind == "codex" && text.starts_with("# AGENTS.md"))
+    {
         return None;
     }
     Some(Message {

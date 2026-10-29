@@ -187,12 +187,17 @@ fn since(brain: &Brain, items: &[ReviewItem], p: &str) -> String {
     dates.into_iter().min().unwrap_or_default()
 }
 
-/// Git, sessions and GitHub of each mapped project, only from the day its review notes last
+/// Git, sessions and GitHub of each mapped project that has a review item, only from the day its review notes last
 /// changed. Docs are not collected.
 fn review_sources(brain: &Brain) -> Result<Vec<Source>> {
     let items = super::session::review_items(brain)?;
     let mut out = Vec::new();
     for (p, _) in &brain.config.projects.0 {
+        // No review item, no history floor: the project has nothing to check against history.
+        let dir = format!("projects/{p}/");
+        if !items.iter().any(|i| i.rel_path.starts_with(&dir)) {
+            continue;
+        }
         let Some(repo) = interview::repo_for(brain, p, None) else {
             continue;
         };

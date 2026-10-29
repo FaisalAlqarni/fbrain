@@ -6,7 +6,7 @@ use crate::brain::Brain;
 use crate::interview::{self, ReviewItem};
 use crate::note::Note;
 use crate::search::{self, Surface};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -21,13 +21,23 @@ const PAGE_CHARS: usize = 80_000;
 /// Chunk size when nothing overrides it.
 const DEFAULT_CHUNK_TOKENS: usize = 8000;
 
-/// `FBRAIN_TEST_CHUNK_TOKENS` when set and above zero, then `[llm]` (its `chunk_tokens`, or 3000
-/// for a local endpoint), else 8000.
-pub fn chunk_tokens() -> usize {
+fn test_chunk_tokens() -> Option<usize> {
     std::env::var("FBRAIN_TEST_CHUNK_TOKENS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|n| *n > 0)
+}
+
+/// Chunk size for the MCP path: `FBRAIN_TEST_CHUNK_TOKENS` when set and above zero, else 8000.
+/// The agent's own model sets the limit there, so `[llm]` does not apply.
+pub fn chunk_tokens() -> usize {
+    test_chunk_tokens().unwrap_or(DEFAULT_CHUNK_TOKENS)
+}
+
+/// Chunk size for the built-in driver: the test knob, then `[llm]` (its `chunk_tokens`, or 3000
+/// for a local endpoint), else 8000.
+pub fn builtin_chunk_tokens() -> usize {
+    test_chunk_tokens()
         .or_else(super::llm::configured_chunk_tokens)
         .unwrap_or(DEFAULT_CHUNK_TOKENS)
 }
@@ -142,10 +152,11 @@ fn summaries_json(summaries: &[(String, usize, String)]) -> Vec<Value> {
 }
 
 /// Index ranges that pack the summaries in order into pages of at most `PAGE_CHARS`
-/// characters; one empty page when there are none.
-pub fn pages(summaries: &[(String, usize, String)]) -> Vec<Range<usize>> {
+/// characters; one empty page when there are none. Page 1 also carries the notes and the
+/// instructions, `reserved` characters, so it has that much less room.
+pub fn pages(summaries: &[(String, usize, String)], reserved: usize) -> Vec<Range<usize>> {
     let mut out = Vec::new();
-    let (mut start, mut used) = (0, 0);
+    let (mut start, mut used) = (0, reserved);
     for (i, (_, _, s)) in summaries.iter().enumerate() {
         let len = s.chars().count();
         if i > start && used + len > PAGE_CHARS {
@@ -162,9 +173,10 @@ pub fn pages(summaries: &[(String, usize, String)]) -> Vec<Range<usize>> {
 pub fn review_items(brain: &Brain) -> Result<Vec<ReviewItem>> {
     let mut hidden = HashSet::new();
     for n in brain.notes()? {
-        let text = std::fs::read_to_string(&n.abs_path)
-            .with_context(|| format!("cannot read {}", n.rel_path))?;
-        if !search::expose(&Note::parse(&n.rel_path, &text), Surface::Mcp) {
+        // A note that cannot be read is treated as hidden.
+        let shown = std::fs::read_to_string(&n.abs_path)
+            .is_ok_and(|text| search::expose(&Note::parse(&n.rel_path, &text), Surface::Mcp));
+        if !shown {
             hidden.insert(n.rel_path);
         }
     }
@@ -209,8 +221,11 @@ pub fn done_reply(
         if !in_dir && !bodies.contains(&n.rel_path) {
             continue;
         }
-        let text = std::fs::read_to_string(&n.abs_path)
-            .with_context(|| format!("cannot read {}", n.rel_path))?;
+        // A note that cannot be read is skipped like a hidden one, so one bad file blocks nothing
+        // and no path of it reaches the agent.
+        let Ok(text) = std::fs::read_to_string(&n.abs_path) else {
+            continue;
+        };
         let note = Note::parse(&n.rel_path, &text);
         if !search::expose(&note, Surface::Mcp) {
             continue;

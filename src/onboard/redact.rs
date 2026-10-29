@@ -162,4 +162,18 @@ mod tests {
         let t = "task-01-source-list-over-mcp-and-more";
         assert_eq!(redact(t), t);
     }
+
+    #[test]
+    fn the_other_named_prefixes_are_replaced() {
+        for p in ["sk-", "gho_", "github_pat_", "xoxa-", "xoxb-", "xoxp-"] {
+            let t = format!("see {p}{} end", r20());
+            assert_eq!(redact(&t), "see [redacted] end", "{p}");
+        }
+    }
+
+    #[test]
+    fn secret_and_token_assignments_are_replaced() {
+        assert_eq!(redact("secret=abc1 x"), "secret=[redacted] x");
+        assert_eq!(redact("token: abc2 x"), "token: [redacted] x");
+    }
 }
