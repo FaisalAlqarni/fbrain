@@ -412,3 +412,70 @@ fn onboard_summarises_every_repo_for_me_and_for_each_project() {
         assert!(bodies(&stub).iter().any(|b| b.contains(needle)), "{needle}");
     }
 }
+
+#[test]
+fn a_base_url_that_is_not_http_is_refused() {
+    for url in [
+        "localhost:11434/v1",
+        "ftp://localhost",
+        "http://u:p@localhost",
+        "http://localhost/?k=v",
+    ] {
+        let fx = fx();
+        llm(&fx, "openai", url, "api_key = \"k\"");
+        let out = interview(&fx).write_stdin("").output().unwrap();
+        let (_, err) = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{url}: {err}");
+        assert!(
+            err.contains(&format!("base_url {url} is not a valid http or https URL")),
+            "{url}: {err}"
+        );
+    }
+}
+
+#[test]
+fn plain_http_to_a_remote_host_is_refused() {
+    let fx = fx();
+    llm(&fx, "openai", "http://api.example.com", "api_key = \"k\"");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("base_url http://api.example.com uses http; use https for a remote endpoint"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_redirect_is_an_error_and_is_not_followed() {
+    let fx = fx();
+    let stub = StubProvider::start(vec![(302, String::new()), openai("s")]);
+    llm(&fx, "openai", &stub.url(), "api_key = \"k\"");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!(
+            "{} answered 302: redirects are not followed",
+            stub.url()
+        )),
+        "{err}"
+    );
+    assert_eq!(stub.requests().len(), 1);
+}
+
+#[test]
+fn a_config_syntax_error_does_not_print_the_key() {
+    let fx = fx();
+    let k = key("e");
+    let mut t = fs::read_to_string(config_file(&fx)).unwrap_or_default();
+    t.push_str(&format!(
+        "\n[llm]\nprovider = \"openai\"\nmodel = \"m\"\napi_key = {k}\n"
+    ));
+    fs::write(config_file(&fx), t).unwrap();
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("line"), "{err}");
+    assert!(!err.contains(&k), "{err}");
+}

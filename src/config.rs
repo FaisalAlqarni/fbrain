@@ -288,8 +288,9 @@ impl UserConfig {
     pub fn load() -> Result<Self> {
         let file = config_file()?;
         match std::fs::read_to_string(&file) {
-            Ok(text) => toml::from_str(&text)
-                .with_context(|| format!("invalid user config {}", file.display())),
+            Ok(text) => toml::from_str(&text).map_err(|e: toml::de::Error| {
+                bad_config(&file, &text, e.message(), e.span().map(|s| s.start))
+            }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("cannot read {}", file.display())),
         }
@@ -307,9 +308,9 @@ impl UserConfig {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
         };
-        let mut doc: toml_edit::DocumentMut = old
-            .parse()
-            .with_context(|| format!("invalid user config {}", file.display()))?;
+        let mut doc: toml_edit::DocumentMut = old.parse().map_err(|e: toml_edit::TomlError| {
+            bad_config(&file, &old, e.message(), e.span().map(|s| s.start))
+        })?;
         let fresh: toml_edit::DocumentMut = toml::to_string_pretty(self)?.parse()?;
         for key in OWNED {
             match fresh.get(key) {
@@ -389,6 +390,35 @@ fn write_like(path: &Path, bytes: &[u8], like: &Path) -> Result<()> {
     Ok(())
 }
 
+/// A user config error with the position and no source line: the file may hold an API key, and
+/// toml's own display quotes the offending line.
+fn bad_config(file: &Path, text: &str, message: &str, offset: Option<usize>) -> anyhow::Error {
+    let at = offset
+        .map(|o| {
+            let before = &text.as_bytes()[..o.min(text.len())];
+            let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+            let col = before.iter().rev().take_while(|b| **b != b'\n').count() + 1;
+            format!(" at line {line}, column {col}")
+        })
+        .unwrap_or_default();
+    anyhow::anyhow!(
+        "invalid user config {}{at}: {}",
+        file.display(),
+        safe_message(message)
+    )
+}
+
+/// A toml or serde message without the value it quotes (`invalid type: integer `5`, ...`).
+pub fn safe_message(message: &str) -> String {
+    match message.split_once('`') {
+        Some((head, rest)) if head.starts_with("invalid ") => {
+            let tail = rest.split_once('`').map_or("", |(_, t)| t);
+            format!("{}{}", head.trim_end(), tail)
+        }
+        _ => message.to_string(),
+    }
+}
+
 /// The `[llm]` table of the user config, and nothing else from that file.
 pub fn llm_table() -> Result<Option<toml::Table>> {
     let file = config_file()?;
@@ -397,8 +427,9 @@ pub fn llm_table() -> Result<Option<toml::Table>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
     };
-    let mut all: toml::Table =
-        toml::from_str(&text).with_context(|| format!("invalid user config {}", file.display()))?;
+    let mut all: toml::Table = toml::from_str(&text).map_err(|e: toml::de::Error| {
+        bad_config(&file, &text, e.message(), e.span().map(|s| s.start))
+    })?;
     match all.remove("llm") {
         None => Ok(None),
         Some(toml::Value::Table(t)) => Ok(Some(t)),

@@ -619,6 +619,7 @@ dependencies = [
  "toml_edit",
  "unicode-normalization",
  "ureq 2.12.1",
+ "url",
  "widestring",
  "windows-sys 0.61.2",
 ]

@@ -618,9 +618,15 @@ impl StubProvider {
                 let (status, text) = replies
                     .next()
                     .unwrap_or((500, r#"{"error":"no more replies"}"#.to_string()));
+                // A 3xx points back at this stub, so a client that follows it is seen.
+                let location = if (300..400).contains(&status) {
+                    format!("Location: http://127.0.0.1:{port}/moved\r\n")
+                } else {
+                    String::new()
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
             }

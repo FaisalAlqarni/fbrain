@@ -69,24 +69,45 @@ fn parse_config() -> Result<Option<LlmConfig>> {
         return Ok(None);
     };
     let cfg: LlmConfig = table.try_into().map_err(|e: toml::de::Error| {
-        anyhow!("invalid [llm] in the user config: {}", e.message())
+        anyhow!(
+            "invalid [llm] in the user config: {}",
+            config::safe_message(e.message())
+        )
     })?;
     Ok(Some(cfg))
 }
 
-fn is_local(base_url: &str) -> bool {
-    if std::env::var("FBRAIN_TEST_TREAT_AS_REMOTE").as_deref() == Ok("1") {
-        return false;
-    }
-    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
-    let auth = rest.split('/').next().unwrap_or("");
-    let auth = auth.rsplit('@').next().unwrap_or("");
-    let host = if auth.starts_with('[') {
-        auth.split_inclusive(']').next().unwrap_or("")
+/// `base_url` as a parsed http or https URL without userinfo, query or fragment.
+fn parse_base(base_url: &str) -> Result<url::Url> {
+    let bad = || anyhow!("base_url {base_url} is not a valid http or https URL");
+    let u = url::Url::parse(base_url).map_err(|_| bad())?;
+    let ok = matches!(u.scheme(), "http" | "https")
+        && u.host().is_some()
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none();
+    if ok {
+        Ok(u)
     } else {
-        auth.split(':').next().unwrap_or("")
-    };
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+        Err(bad())
+    }
+}
+
+/// The host is exactly `localhost`, `127.0.0.1` or `::1`.
+fn is_loopback(u: &url::Url) -> bool {
+    match u.host() {
+        Some(url::Host::Domain(d)) => d == "localhost",
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        None => false,
+    }
+}
+
+/// Loopback, unless the test knob says to treat it as remote.
+fn is_local(base_url: &str) -> bool {
+    std::env::var("FBRAIN_TEST_TREAT_AS_REMOTE").as_deref() != Ok("1")
+        && parse_base(base_url).is_ok_and(|u| is_loopback(&u))
 }
 
 fn default_url(kind: Provider) -> &'static str {
@@ -126,6 +147,11 @@ impl Llm {
             .unwrap_or(default_url(kind))
             .trim_end_matches('/')
             .to_string();
+        let parsed = parse_base(&base_url)?;
+        // Plain http is only for a loopback host, whatever the test knob says.
+        if parsed.scheme() == "http" && !is_loopback(&parsed) {
+            bail!("base_url {base_url} uses http; use https for a remote endpoint");
+        }
         let local = is_local(&base_url);
         let path = config::config_file()?;
         let key = match (&cfg.api_key_env, &cfg.api_key) {
@@ -175,7 +201,9 @@ impl Llm {
                 self.anthropic_body(system, msgs, tools),
             ),
         };
+        // No redirects: one could carry the key header to another host.
         let agent = ureq::AgentBuilder::new()
+            .redirects(0)
             .timeout(Duration::from_secs(300))
             .build();
         let mut req = agent.post(&url).set("content-type", "application/json");
@@ -188,7 +216,20 @@ impl Llm {
             req = req.set("anthropic-version", "2023-06-01");
         }
         let resp = match req.send_string(&body.to_string()) {
+            Ok(r) if (300..400).contains(&r.status()) => {
+                bail!(
+                    "{} answered {}: redirects are not followed",
+                    self.base_url,
+                    r.status()
+                )
+            }
             Ok(r) => r,
+            Err(ureq::Error::Status(code, _)) if (300..400).contains(&code) => {
+                bail!(
+                    "{} answered {code}: redirects are not followed",
+                    self.base_url
+                )
+            }
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
                 bail!("{} answered {code}: {}", self.base_url, self.scrub(&text));
@@ -325,7 +366,7 @@ mod tests {
             "http://localhost:11434/v1",
             "http://127.0.0.1:8080",
             "http://[::1]:8080/x",
-            "http://user@localhost",
+            "http://[::1]/v1",
         ] {
             assert!(is_local(u), "{u}");
         }
@@ -335,6 +376,9 @@ mod tests {
             "http://127.0.0.1.evil.com/",
             "http://evil.com/localhost",
             "http://localhost@evil.com",
+            "http://evil.com?@localhost",
+            "http://evil.com#@localhost",
+            "http://evil.com\\@localhost",
         ] {
             assert!(!is_local(u), "{u}");
         }
