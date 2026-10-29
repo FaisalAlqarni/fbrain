@@ -2,8 +2,8 @@
 
 use super::{redact, Scope};
 use crate::brain::Brain;
-use crate::interview::{self, CONTEXT_NAMES, README_NAMES, SKIP_DIRS};
-use anyhow::{bail, Context, Result};
+use crate::interview::{self, ReviewItem, CONTEXT_NAMES, README_NAMES, SKIP_DIRS};
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ fn docs(project: &str, repo: &Path) -> Source {
 }
 
 /// One item per commit, oldest first, so a new commit only changes the last item.
-fn git_log(project: &str, repo: &Path) -> Source {
+fn git_log(project: &str, repo: &Path, since: &str) -> Source {
     let log = interview::git(
         repo,
         &[
@@ -145,6 +145,7 @@ fn git_log(project: &str, repo: &Path) -> Source {
                 )),
             })
         })
+        .filter(|i| i.at.as_str() >= since)
         .collect();
     let plain = repo.to_string_lossy();
     let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
@@ -161,7 +162,7 @@ pub(crate) fn project_sources(project: &str, repo: &Path, sessions: bool) -> Res
     let repo = repo
         .canonicalize()
         .with_context(|| format!("cannot read repo {}", repo.display()))?;
-    let mut out = vec![docs(project, &repo), git_log(project, &repo)];
+    let mut out = vec![docs(project, &repo), git_log(project, &repo, "")];
     if sessions {
         out.push(super::sessions::source(
             format!("sessions:{project}"),
@@ -172,11 +173,47 @@ pub(crate) fn project_sources(project: &str, repo: &Path, sessions: bool) -> Res
     Ok(out)
 }
 
+/// The earliest last-commit date among the review items under `projects/<p>/`, or `""` when
+/// there is none, which keeps all history.
+fn since(brain: &Brain, items: &[ReviewItem], p: &str) -> String {
+    let dir = format!("projects/{p}/");
+    let mut dates = Vec::new();
+    for i in items.iter().filter(|i| i.rel_path.starts_with(&dir)) {
+        // shortcut: a note whose date cannot be read is ignored, so its floor is lost.
+        if let Ok(Some(c)) = brain.git_last_commit(&i.rel_path) {
+            dates.push(c.date.chars().take(10).collect::<String>());
+        }
+    }
+    dates.into_iter().min().unwrap_or_default()
+}
+
+/// Git, sessions and GitHub of each mapped project, only from the day its review notes last
+/// changed. Docs are not collected.
+fn review_sources(brain: &Brain) -> Result<Vec<Source>> {
+    let items = super::session::review_items(brain)?;
+    let mut out = Vec::new();
+    for (p, _) in &brain.config.projects.0 {
+        let Some(repo) = interview::repo_for(brain, p, None) else {
+            continue;
+        };
+        let repo = repo
+            .canonicalize()
+            .with_context(|| format!("cannot read repo {}", repo.display()))?;
+        let floor = since(brain, &items, p);
+        let mut sess = super::sessions::source(format!("sessions:{p}"), Some(&repo));
+        sess.items.retain(|i| i.at.as_str() >= floor.as_str());
+        let mut gh = super::github::source(format!("github:{p}"), &repo);
+        gh.items.retain(|i| i.at.as_str() >= floor.as_str());
+        out.extend([git_log(p, &repo, &floor), sess, gh]);
+    }
+    Ok(out)
+}
+
 /// The sources for `scope`: docs and git for one project (`repo`, else its mapped repo) or for
 /// every project in the brain's map.
 pub fn collect(brain: &Brain, scope: &Scope, repo: Option<&Path>) -> Result<Vec<Source>> {
     match scope {
-        Scope::Review => bail!("review scope is not available yet"),
+        Scope::Review => review_sources(brain),
         Scope::Project(p) => {
             let repo: PathBuf = interview::repo_for(brain, p, repo).with_context(|| {
                 format!("project {p} has no mapped repo; pass repo with the repo path")

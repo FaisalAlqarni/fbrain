@@ -43,3 +43,13 @@ Ask the owner only about gaps and contradictions: a section nothing supports, tw
 - A BRIEF proposed during a project session also maps the project's repo when the owner approves it. You do not set that.
 - Tell the owner how many proposals you made and that `fbrain review` approves them.
 - If a reply says `pages` is more than 1, call `onboard_page` for each page after 1 before you draft, so you have every summary.
+
+## Review
+
+When `items` is present this is a review, not a first onboarding. Each item is a note that may be out of date: `id`, `kind`, `rel_path`, `detail`. `notes` holds the body of each item's note. The summaries cover only the history newer than those notes.
+
+- Use the summaries to settle each item first. Ask the owner only about items the history does not settle.
+- A note that is still right needs no proposal.
+- A note the history changed gets an `update` proposal that keeps every line still true.
+- A note the history replaced gets a `supersede` proposal; a fact that is no longer true gets an invalidation.
+- An item with kind `OpenQuestion` or `Goal` is answered from the summaries or by asking the owner.
