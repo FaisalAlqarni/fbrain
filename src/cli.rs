@@ -845,8 +845,9 @@ pub fn run(cli: Cli) -> Result<()> {
             refuse_llm_in_brain(&brain)?;
             if answers.is_none() && !print_questions {
                 if let Some(llm) = crate::onboard::llm::Llm::from_config()? {
-                    let n = crate::onboard::driver::onboard(&brain, &repos, &llm)?;
-                    println!("summaries ready: {n}");
+                    let n =
+                        crate::onboard::driver::onboard(&brain, &repos, &llm, cli.brain.clone())?;
+                    println!("proposals made: {n}; run fbrain review");
                     return Ok(());
                 }
             }
@@ -907,13 +908,14 @@ pub fn run(cli: Cli) -> Result<()> {
             refuse_llm_in_brain(&brain)?;
             if answers.is_none() && !print_questions && !print_items {
                 if let Some(llm) = crate::onboard::llm::Llm::from_config()? {
-                    let n = crate::onboard::driver::interview(
+                    let n = crate::onboard::driver::run_interview(
                         &brain,
                         project.as_deref(),
                         repo.as_deref(),
                         &llm,
+                        cli.brain.clone(),
                     )?;
-                    println!("summaries ready: {n}");
+                    println!("proposals made: {n}; run fbrain review");
                     return Ok(());
                 }
             }

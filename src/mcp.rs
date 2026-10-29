@@ -361,16 +361,23 @@ impl Resident {
 type OnboardingContext = (Scope, Option<PathBuf>);
 type OnboardCache = HashMap<(Scope, Option<String>), Vec<Source>>;
 
+/// The search, get and propose logic and the onboarding slot, shared by the MCP server and the
+/// built-in onboarding driver.
 #[derive(Clone)]
-struct Fbrain {
+pub(crate) struct Tools {
     brain_arg: Option<String>,
     resident: Arc<Resident>,
+    /// The scope and repo of the onboarding session, so a BRIEF proposed in it maps its repo.
+    onboarding: Arc<Mutex<Option<OnboardingContext>>>,
+}
+
+#[derive(Clone)]
+struct Fbrain {
+    tools: Tools,
     /// Sources collected on this connection, by `(scope, repo)`, so a later call reuses them.
     onboard: Arc<Mutex<OnboardCache>>,
     /// The running onboarding session of this connection; a new `onboard` with consent replaces it.
     session: Arc<Mutex<Option<onboard::Session>>>,
-    /// The scope and repo of the onboarding session, so a BRIEF proposed in it maps its repo.
-    onboarding: Arc<Mutex<Option<OnboardingContext>>>,
     tool_router: ToolRouter<Fbrain>,
     prompt_router: PromptRouter<Fbrain>,
 }
@@ -417,14 +424,14 @@ impl Fbrain {
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn search(&self, Parameters(p): Parameters<SearchParams>) -> CallToolResult {
         let me = self.clone();
-        blocking(move || me.do_search(p)).await
+        blocking(move || me.tools.do_search(p)).await
     }
 
     /// Read one note by path or name.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn get(&self, Parameters(p): Parameters<GetParams>) -> CallToolResult {
         let me = self.clone();
-        blocking(move || me.do_get(p)).await
+        blocking(move || me.tools.do_get(p)).await
     }
 
     /// Propose a change. This writes one file to the brain's inbox and lists notes that may
@@ -441,7 +448,7 @@ impl Fbrain {
     ) -> CallToolResult {
         let by = client_name(&ctx);
         let me = self.clone();
-        blocking(move || me.do_propose(p, by)).await
+        blocking(move || me.tools.do_propose(p, by)).await
     }
 
     /// Start onboarding: list the sources fbrain would read for a scope, with sizes. Show the
@@ -479,7 +486,7 @@ impl Fbrain {
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn health(&self) -> CallToolResult {
         let me = self.clone();
-        blocking(move || me.do_health()).await
+        blocking(move || me.tools.do_health()).await
     }
 }
 
@@ -549,7 +556,15 @@ impl ServerHandler for Fbrain {
     }
 }
 
-impl Fbrain {
+impl Tools {
+    pub(crate) fn new(brain_arg: Option<String>) -> Tools {
+        Tools {
+            brain_arg,
+            resident: Arc::new(Resident::new()),
+            onboarding: Arc::default(),
+        }
+    }
+
     fn brain(&self) -> Result<(Brain, String)> {
         let cwd = std::env::current_dir()?;
         let r = config::resolve_brain(self.brain_arg.as_deref(), &cwd)?;
@@ -726,6 +741,59 @@ impl Fbrain {
         ))
     }
 
+    /// Runs `search`, `get` or `propose` with JSON arguments, as the built-in driver does.
+    pub(crate) fn call(&self, name: &str, args: Value, by: &str) -> Result<Value> {
+        fn parse<T: serde::de::DeserializeOwned>(name: &str, args: Value) -> Result<T> {
+            serde_json::from_value(args).with_context(|| format!("bad arguments for {name}"))
+        }
+        match name {
+            "search" => self.do_search(parse(name, args)?),
+            "get" => self.do_get(parse(name, args)?),
+            "propose" => self.do_propose(parse(name, args)?, by.to_string()),
+            other => bail!("unknown tool: {other}"),
+        }
+    }
+
+    /// The three tools as the built-in driver sends them: one flat schema each, no `$ref`.
+    pub(crate) fn specs() -> Vec<onboard::llm::ToolSpec> {
+        fn schema<T: JsonSchema>() -> Value {
+            let mut s = schemars::generate::SchemaSettings::draft2020_12()
+                .with(|s| s.inline_subschemas = true)
+                .into_generator()
+                .into_root_schema_for::<T>()
+                .to_value();
+            if let Some(o) = s.as_object_mut() {
+                o.remove("$schema");
+            }
+            s
+        }
+        let spec = |name: &str, description: &str, schema| onboard::llm::ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            schema,
+        };
+        // Same text as the doc comments of the tool methods above.
+        vec![
+            spec(
+                "search",
+                "Search the brain's notes. Returns hits with a snippet and why each matched, and \
+                 whether meaning-based search was on.",
+                schema::<SearchParams>(),
+            ),
+            spec(
+                "get",
+                "Read one note by path or name.",
+                schema::<GetParams>(),
+            ),
+            spec(
+                "propose",
+                "Propose a change. This writes one file to the brain's inbox and lists notes that \
+                 may conflict; only the user approves it.",
+                schema::<ProposeParams>(),
+            ),
+        ]
+    }
+
     pub(crate) fn set_onboarding(&self, scope: Scope, repo: Option<PathBuf>) {
         *lock(&self.onboarding) = Some((scope, repo));
     }
@@ -743,14 +811,16 @@ impl Fbrain {
         }
         input
     }
+}
 
+impl Fbrain {
     /// The next chunk, or after the last one the done reply: page 1 of the summaries, the
     /// existing notes and the drafting instructions.
     fn onboard_reply(&self, session: &onboard::Session, first: bool) -> Result<Value> {
         if !session.is_done() {
             return session.reply(first);
         }
-        let (brain, _) = self.brain()?;
+        let (brain, _) = self.tools.brain()?;
         let repo = session.repo.as_deref().map(Path::new);
         let mut v = onboard::done_reply(&brain, &session.scope, repo, session.summaries())?;
         let pages = onboard::pages(session.summaries());
@@ -799,7 +869,7 @@ impl Fbrain {
             check_len("repo", r, MAX_TEXT)?;
         }
         let scope = Scope::parse(&p.scope)?;
-        let (brain, _) = self.brain()?;
+        let (brain, _) = self.tools.brain()?;
         let mut p = p;
         if let (Scope::Project(name), Some(repo)) = (&scope, &p.repo) {
             // A repo that does not exist is left as given; collecting its sources fails on it.
@@ -836,7 +906,7 @@ impl Fbrain {
                 &onboard::Cache::open()?,
             )?;
             let reply = self.onboard_reply(&session, true)?;
-            self.set_onboarding(scope, repo);
+            self.tools.set_onboarding(scope, repo);
             *lock(&self.session) = Some(session);
             return Ok(reply);
         }
@@ -860,7 +930,9 @@ impl Fbrain {
         }
         Ok(reply)
     }
+}
 
+impl Tools {
     fn do_health(&self) -> Result<Value> {
         let (brain, name) = self.brain()?;
         let cache = config::cache_dir()?;
@@ -929,11 +1001,9 @@ fn check_len(field: &str, v: &str, max: usize) -> Result<()> {
 /// Serves MCP on stdin and stdout until the client closes them.
 pub fn run(brain_arg: Option<&str>) -> Result<()> {
     let server = Fbrain {
-        brain_arg: brain_arg.map(str::to_string),
-        resident: Arc::new(Resident::new()),
+        tools: Tools::new(brain_arg.map(str::to_string)),
         onboard: Arc::default(),
         session: Arc::default(),
-        onboarding: Arc::default(),
         tool_router: Fbrain::tool_router(),
         prompt_router: Fbrain::prompt_router(),
     };
@@ -962,6 +1032,18 @@ pub fn run(brain_arg: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_specs_inline_every_subschema() {
+        let specs = Tools::specs();
+        assert_eq!(specs.len(), 3);
+        for s in &specs {
+            let text = s.schema.to_string();
+            assert!(!text.contains("$ref") && !text.contains("$defs"), "{text}");
+            assert_eq!(s.schema["type"], "object", "{text}");
+        }
+        assert!(specs[2].schema.to_string().contains("supersede"));
+    }
 
     #[test]
     fn a_call_does_not_queue_behind_a_call_that_holds_the_connection() {

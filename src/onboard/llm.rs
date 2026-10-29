@@ -316,26 +316,49 @@ impl Llm {
         body
     }
 
-    /// Text only; tool calls are read by the interview loop's task.
     fn parse(&self, v: &Value) -> Reply {
-        let text = match self.kind {
-            Provider::OpenAi => v["choices"][0]["message"]["content"]
-                .as_str()
-                .map(str::to_string),
-            Provider::Anthropic => {
-                let t: String = v["content"]
+        match self.kind {
+            Provider::OpenAi => {
+                let m = &v["choices"][0]["message"];
+                let calls = m["tool_calls"]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .map(|c| {
+                        let raw = c["function"]["arguments"].as_str().unwrap_or("{}");
+                        ToolCall {
+                            id: c["id"].as_str().unwrap_or_default().to_string(),
+                            name: c["function"]["name"].as_str().unwrap_or_default().into(),
+                            // Unparseable arguments stay a string, so the tool refuses them by name.
+                            args: serde_json::from_str(raw).unwrap_or(Value::String(raw.into())),
+                        }
+                    })
+                    .collect();
+                Reply {
+                    text: m["content"].as_str().map(str::to_string),
+                    calls,
+                }
+            }
+            Provider::Anthropic => {
+                let blocks = v["content"].as_array().into_iter().flatten();
+                let text: String = blocks
+                    .clone()
                     .filter(|b| b["type"] == "text")
                     .filter_map(|b| b["text"].as_str())
                     .collect();
-                (!t.is_empty()).then_some(t)
+                let calls = blocks
+                    .filter(|b| b["type"] == "tool_use")
+                    .map(|b| ToolCall {
+                        id: b["id"].as_str().unwrap_or_default().to_string(),
+                        name: b["name"].as_str().unwrap_or_default().to_string(),
+                        args: b["input"].clone(),
+                    })
+                    .collect();
+                Reply {
+                    text: (!text.is_empty()).then_some(text),
+                    calls,
+                }
             }
-        };
-        Reply {
-            text,
-            calls: Vec::new(),
         }
     }
 }

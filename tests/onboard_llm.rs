@@ -237,7 +237,8 @@ fn a_local_endpoint_skips_the_prompt() {
     let n = stub.requests().len();
     assert!(n > 0);
     assert!(
-        o.trim_end().ends_with(&format!("summaries ready: {n}")),
+        o.trim_end()
+            .ends_with("proposals made: 0; run fbrain review"),
         "{o}"
     );
 }
@@ -257,7 +258,8 @@ fn the_second_run_requests_only_new_chunks() {
     assert!(first > 0);
     let out = interview(&fx).write_stdin("").output().unwrap();
     assert!(out.status.success(), "{}", text(&out).1);
-    assert_eq!(stub.requests().len(), first);
+    // Only the interview turn is new.
+    assert_eq!(stub.requests().len(), first + 1);
 }
 
 #[test]
@@ -397,17 +399,17 @@ fn onboard_summarises_every_repo_for_me_and_for_each_project() {
         .unwrap();
     let (o, err) = text(&out);
     assert!(out.status.success(), "{err}");
-    // A chunk the Me pass cached is not requested again for its project, so requests <= summaries.
-    let ready: usize = o
-        .trim_end()
-        .rsplit("summaries ready: ")
-        .next()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or_else(|| panic!("no summaries line in {o}"));
-    assert!(
-        !stub.requests().is_empty() && stub.requests().len() <= ready,
-        "{o}"
-    );
+    // A chunk the Me pass cached is not requested again for its project: no two summarise
+    // requests (the ones without tools) are alike.
+    let sums: Vec<String> = stub
+        .requests()
+        .iter()
+        .filter(|r| r.body.get("tools").is_none())
+        .map(|r| r.body.to_string())
+        .collect();
+    assert!(!sums.is_empty(), "{o}");
+    let unique: std::collections::HashSet<_> = sums.iter().collect();
+    assert_eq!(unique.len(), sums.len(), "{o}");
     for needle in ["Shop sells tea.", "Kiosk prints tickets."] {
         assert!(bodies(&stub).iter().any(|b| b.contains(needle)), "{needle}");
     }
@@ -505,4 +507,285 @@ fn an_unknown_field_name_is_not_echoed() {
     llm(&fx, "openai", &stub.url(), &format!("{k} = 1"));
     let out = interview(&fx).write_stdin("").output().unwrap();
     assert!(!text(&out).1.contains(&k), "{}", text(&out).1);
+}
+
+// The loop: the stub answers the summarise requests first, then the loop turns.
+
+/// Summarise requests for the `shop` project scope: one docs chunk and one git chunk.
+const SHOP_CHUNKS: usize = 2;
+
+fn openai_call(name: &str, args: serde_json::Value) -> (u16, String) {
+    (
+        200,
+        json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
+            {"id": "call_1", "type": "function",
+             "function": {"name": name, "arguments": args.to_string()}}]}}]})
+        .to_string(),
+    )
+}
+
+fn anthropic_call(name: &str, args: serde_json::Value) -> (u16, String) {
+    (
+        200,
+        json!({"content": [{"type": "tool_use", "id": "tu_1", "name": name, "input": args}]})
+            .to_string(),
+    )
+}
+
+fn brief_args(target: &str) -> serde_json::Value {
+    json!({"op": "add", "target": target, "body": "# Shop\n\nShop sells tea.\n",
+           "rationale": "from the readme", "source": "README.md"})
+}
+
+/// Summarise replies, then `loop_replies`.
+fn script(summaries: usize, loop_replies: Vec<(u16, String)>) -> Vec<(u16, String)> {
+    let mut v = vec![openai("s"); summaries];
+    v.extend(loop_replies);
+    v
+}
+
+fn use_model(fx: &Fx) {
+    let t = fs::read_to_string(config_file(fx)).unwrap();
+    fs::write(
+        config_file(fx),
+        t.replace("model = \"m1\"", "model = \"test-model\""),
+    )
+    .unwrap();
+}
+
+fn last_line(out: &std::process::Output) -> String {
+    text(out).0.lines().last().unwrap_or("").to_string()
+}
+
+fn inbox_json(fx: &Fx) -> serde_json::Value {
+    let out = fx.sb.cmd().args(["inbox", "--json"]).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn a_propose_call_makes_a_proposal_by_the_model() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![
+            openai_call("propose", brief_args("projects/shop/BRIEF.md")),
+            openai("Anything else?"),
+        ],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    use_model(&fx);
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let list = inbox_json(&fx);
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["proposed_by"], "onboard:test-model");
+    assert_eq!(last_line(&out), "proposals made: 1; run fbrain review");
+}
+
+#[test]
+fn the_owner_answer_reaches_the_model() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![openai("What does shop sell?"), openai("Thanks")],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("Tea\n/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let reqs = stub.requests();
+    let msgs = reqs[SHOP_CHUNKS + 1].body["messages"].as_array().unwrap();
+    let last = msgs.last().unwrap();
+    assert_eq!(last["role"], "user");
+    assert!(last["content"].as_str().unwrap().contains("Tea"), "{last}");
+}
+
+#[test]
+fn a_failed_tool_call_is_returned_to_the_model() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![openai_call("propose", brief_args("../x")), openai("Ok")],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let reqs = stub.requests();
+    let msgs = reqs[SHOP_CHUNKS + 1].body["messages"].as_array().unwrap();
+    let tool = msgs.iter().find(|m| m["role"] == "tool").unwrap();
+    assert!(
+        tool["content"].as_str().unwrap().starts_with("error: "),
+        "{tool}"
+    );
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn anthropic_tool_use_is_parsed() {
+    let fx = fx();
+    let mut replies = vec![anthropic("s"); SHOP_CHUNKS];
+    replies.push(anthropic_call(
+        "propose",
+        brief_args("projects/shop/BRIEF.md"),
+    ));
+    replies.push(anthropic("Anything else?"));
+    let stub = StubProvider::start(replies);
+    llm(
+        &fx,
+        "anthropic",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("c")),
+    );
+    use_model(&fx);
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert_eq!(inbox_json(&fx).as_array().unwrap().len(), 1);
+    let reqs = stub.requests();
+    let last = reqs.last().unwrap();
+    assert!(last.body["tools"][0]["input_schema"].is_object());
+    let tail = last.body["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .to_string();
+    assert!(tail.contains("tool_result"), "{tail}");
+}
+
+#[test]
+fn eof_ends_like_done() {
+    let fx = fx();
+    let stub = StubProvider::start(script(SHOP_CHUNKS, vec![openai("Question?")]));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn an_onboarded_brief_maps_the_repo() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![
+            openai_call("propose", brief_args("projects/shop/BRIEF.md")),
+            openai("Done"),
+        ],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let id = inbox_json(&fx)[0]["id"].as_str().unwrap().to_string();
+    commit_all(&fx.brain, "proposals");
+    fx.sb
+        .cmd()
+        .args(["review", &id, "--approve", "--yes-i-am-faisal"])
+        .assert()
+        .success();
+    let cfg: toml::Table = fs::read_to_string(fx.brain.join(".fbrain.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let repo = cfg["projects"]["shop"]["repos"][0].as_str().unwrap();
+    assert_eq!(
+        repo,
+        fx.repo
+            .canonicalize()
+            .unwrap()
+            .display()
+            .to_string()
+            .trim_start_matches(r"\\?\")
+    );
+}
+
+#[test]
+fn model_escape_sequences_are_not_printed_raw() {
+    let fx = fx();
+    let stub = StubProvider::start(script(SHOP_CHUNKS, vec![openai("hi \u{1b}[2Jthere")]));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert!(text(&out).0.contains("there"));
+    assert!(!out.stdout.contains(&0x1b));
+}
+
+#[test]
+fn a_private_note_is_not_in_the_system_prompt() {
+    let fx = fx();
+    write(
+        &fx.brain,
+        "projects/shop/decisions/Decision - Salary.md",
+        "---\nprivate: true\n---\n# Salary\n\nsecret pay\n",
+    );
+    commit_all(&fx.brain, "private note");
+    let stub = StubProvider::start(script(SHOP_CHUNKS, vec![openai("Question?")]));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert!(stub.requests().len() > SHOP_CHUNKS);
+    assert!(!bodies(&stub)
+        .iter()
+        .any(|b| b.contains("Decision - Salary")));
+}
+
+#[test]
+fn review_routes_to_the_review_scope() {
+    let sb = Sandbox::new();
+    let r = sb.root.join("shop");
+    write(&r, "a.txt", "a");
+    common::git(&r, &["init", "-q"]);
+    commit_all(&r, "old work");
+    let b = sb.fixture_brain("basic");
+    let canon = r.canonicalize().unwrap();
+    fs::write(
+        b.join(".fbrain.toml"),
+        format!(
+            "name = \"basic\"\n\n[projects.shop]\nrepos = ['{}']\n",
+            canon.display()
+        ),
+    )
+    .unwrap();
+    write(
+        &b,
+        "projects/shop/status.md",
+        "---\nvalid_to: 2020-01-01\n---\n# Status\n\nOld status.\n",
+    );
+    common::git(&b, &["init", "-q"]);
+    commit_all(&b, "notes");
+    let fx = Fx {
+        sb,
+        brain: b.clone(),
+        repo: r,
+    };
+    let stub = StubProvider::start(many(openai("Question?")));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = fx
+        .sb
+        .cmd()
+        .arg("--brain")
+        .arg(&b)
+        .args(["interview", "--review"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let reqs = stub.requests();
+    let first = reqs
+        .iter()
+        .find(|r| r.body["messages"][1]["content"] == "Start.")
+        .expect("a loop request");
+    let system = first.body["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("projects/shop/status.md"), "{system}");
+}
+
+#[test]
+fn a_scope_stops_after_200_model_turns() {
+    let fx = fx();
+    let calls = vec![openai_call("get", json!({"note": "nope"})); 200];
+    let stub = StubProvider::start(script(SHOP_CHUNKS, calls));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert!(text(&out).1.contains("stopped after 200 model turns"));
+    assert_eq!(stub.requests().len(), SHOP_CHUNKS + 200);
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
 }

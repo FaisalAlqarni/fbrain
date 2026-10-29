@@ -1,9 +1,12 @@
-//! The built-in driver: terminal consent and the map step.
+//! The built-in driver: terminal consent, the map step, and the draft and interview loop.
 
 use super::llm::{Llm, Msg};
 use super::{chunk_tokens, chunks, collect, Cache, Chunk, Scope, Source, SourceKind, SUMMARISE};
+use super::{done_reply, DRAFT};
 use crate::brain::Brain;
 use crate::interview;
+use crate::mcp::Tools;
+use crate::review::escape_text;
 use anyhow::{anyhow, bail, Result};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -127,16 +130,83 @@ pub fn map_step(
     Ok(out)
 }
 
-/// Collect, consent, chunk and map for one scope. `repos` are extra repos for `Me`.
-pub fn run_scope(
+/// The most model calls one scope may use.
+const MAX_TURNS: usize = 200;
+
+/// Draft and interview over the shared tools. The model gets the drafting instructions and the
+/// done reply, may call `search`, `get` and `propose`, and talks to the owner in plain text.
+/// `/done` or end of input stops it. Returns the number of `propose` calls that succeeded.
+pub(crate) fn interview(
+    llm: &Llm,
+    tools: &Tools,
+    done: serde_json::Value,
+    input: &mut dyn FnMut(&str) -> Option<String>,
+    out: &mut dyn Write,
+) -> Result<usize> {
+    let system = format!("{DRAFT}\n\n{done}");
+    if !llm.local {
+        eprintln!(
+            "about {}k tokens of context per turn",
+            system.chars().count().div_ceil(4000)
+        );
+    }
+    let by = format!("onboard:{}", llm.model);
+    let specs = Tools::specs();
+    let mut msgs = vec![Msg::User("Start.".into())];
+    let mut made = 0;
+    for _ in 0..MAX_TURNS {
+        let reply = llm.complete(&system, &msgs, &specs)?;
+        msgs.push(Msg::Assistant {
+            text: reply.text.clone(),
+            calls: reply.calls.clone(),
+        });
+        let text = reply.text.unwrap_or_default();
+        if !text.trim().is_empty() || reply.calls.is_empty() {
+            writeln!(out, "{}", escape_text(&text))?;
+        }
+        if !reply.calls.is_empty() {
+            for c in reply.calls {
+                let content = match tools.call(&c.name, c.args, &by) {
+                    Ok(v) => {
+                        made += usize::from(c.name == "propose");
+                        v.to_string()
+                    }
+                    Err(e) => format!("error: {e:#}"),
+                };
+                msgs.push(Msg::ToolResult { id: c.id, content });
+            }
+            continue;
+        }
+        let Some(mut answer) = input("> ") else {
+            return Ok(made);
+        };
+        // A line ending in a backslash continues on the next one.
+        while let Some(head) = answer.strip_suffix('\\') {
+            let Some(more) = input("") else { break };
+            answer = format!("{head}\n{more}");
+        }
+        if answer.trim() == "/done" {
+            return Ok(made);
+        }
+        msgs.push(Msg::User(answer));
+    }
+    eprintln!("stopped after {MAX_TURNS} model turns");
+    Ok(made)
+}
+
+/// Collect, consent, chunk, map and interview for one scope. `repos` are extra repos for `Me`.
+/// Returns the number of proposals made.
+#[allow(clippy::too_many_arguments)] // one call site per scope; a struct would only move the list
+pub(crate) fn run_scope(
     brain: &Brain,
     scope: &Scope,
     repo: Option<&std::path::Path>,
     repos: &[PathBuf],
     llm: &Llm,
+    tools: &Tools,
     input: &mut Input,
     cache: &Cache,
-) -> Result<Vec<(String, usize, String)>> {
+) -> Result<usize> {
     let mut sources = collect(brain, scope, repo)?;
     if *scope == Scope::Me && !repos.is_empty() {
         for scan in interview::scan_all(repos)? {
@@ -149,32 +219,67 @@ pub fn run_scope(
     }
     let ids = consent(&sources, llm, &mut |p| input.line(p))?;
     sources.retain(|s| ids.contains(&s.id));
-    map_step(llm, &chunks(&sources, chunk_tokens()), cache)
+    let summaries = map_step(llm, &chunks(&sources, chunk_tokens()), cache)?;
+    let repo = repo.map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()));
+    let done = done_reply(brain, scope, repo.as_deref(), &summaries)?;
+    // Same as the MCP `onboard` tool: a BRIEF proposed in this run maps its repo.
+    tools.set_onboarding(scope.clone(), repo);
+    interview(
+        llm,
+        tools,
+        done,
+        &mut |p| input.line(p),
+        &mut std::io::stdout(),
+    )
 }
 
-/// `onboard`: `Me`, then `Project` for each repo. Returns the summaries made ready.
-pub fn onboard(brain: &Brain, repos: &[PathBuf], llm: &Llm) -> Result<usize> {
+/// `onboard`: `Me`, then `Project` for each repo. Returns the number of proposals made.
+pub fn onboard(
+    brain: &Brain,
+    repos: &[PathBuf],
+    llm: &Llm,
+    brain_arg: Option<String>,
+) -> Result<usize> {
     let scans = interview::scan_all(repos)?;
-    let (mut input, cache) = (Input::new(), Cache::open()?);
-    let mut n = run_scope(brain, &Scope::Me, None, repos, llm, &mut input, &cache)?.len();
+    let (mut input, cache, tools) = (Input::new(), Cache::open()?, Tools::new(brain_arg));
+    let mut n = run_scope(
+        brain,
+        &Scope::Me,
+        None,
+        repos,
+        llm,
+        &tools,
+        &mut input,
+        &cache,
+    )?;
     for s in &scans {
         let scope = Scope::Project(s.name.clone());
-        n += run_scope(brain, &scope, Some(&s.repo), &[], llm, &mut input, &cache)?.len();
+        n += run_scope(
+            brain,
+            &scope,
+            Some(&s.repo),
+            &[],
+            llm,
+            &tools,
+            &mut input,
+            &cache,
+        )?;
     }
     Ok(n)
 }
 
-/// `interview <project> [--repo]` or `interview --review`.
-pub fn interview(
+/// `interview <project> [--repo]` or `interview --review`. Returns the number of proposals made.
+pub fn run_interview(
     brain: &Brain,
     project: Option<&str>,
     repo: Option<&std::path::Path>,
     llm: &Llm,
+    brain_arg: Option<String>,
 ) -> Result<usize> {
     let scope = match project {
         Some(p) => Scope::Project(p.to_string()),
         None => Scope::Review,
     };
-    let (mut input, cache) = (Input::new(), Cache::open()?);
-    Ok(run_scope(brain, &scope, repo, &[], llm, &mut input, &cache)?.len())
+    let (mut input, cache, tools) = (Input::new(), Cache::open()?, Tools::new(brain_arg));
+    run_scope(brain, &scope, repo, &[], llm, &tools, &mut input, &cache)
 }
