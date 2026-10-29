@@ -408,15 +408,20 @@ fn bad_config(file: &Path, text: &str, message: &str, offset: Option<usize>) -> 
     )
 }
 
-/// A toml or serde message without the value it quotes (`invalid type: integer `5`, ...`).
+/// A toml or serde message without the value or name it quotes: `invalid type: string "x"`
+/// becomes `invalid type`, `unknown field `x`` becomes `unknown field`.
 pub fn safe_message(message: &str) -> String {
-    match message.split_once('`') {
-        Some((head, rest)) if head.starts_with("invalid ") => {
-            let tail = rest.split_once('`').map_or("", |(_, t)| t);
-            format!("{}{}", head.trim_end(), tail)
+    for kind in [
+        "invalid type",
+        "invalid value",
+        "invalid length",
+        "unknown field",
+    ] {
+        if message.starts_with(kind) {
+            return kind.to_string();
         }
-        _ => message.to_string(),
     }
+    message.to_string()
 }
 
 /// The `[llm]` table of the user config, and nothing else from that file.

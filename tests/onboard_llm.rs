@@ -479,3 +479,30 @@ fn a_config_syntax_error_does_not_print_the_key() {
     assert!(err.contains("line"), "{err}");
     assert!(!err.contains(&k), "{err}");
 }
+
+#[test]
+fn a_wrong_typed_value_is_not_echoed() {
+    let fx = fx();
+    let k = key("f");
+    llm(
+        &fx,
+        "openai",
+        "http://127.0.0.1:9",
+        &format!("chunk_tokens = \"{k}\""),
+    );
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("invalid type"), "{err}");
+    assert!(!err.contains(&k), "{err}");
+}
+
+#[test]
+fn an_unknown_field_name_is_not_echoed() {
+    let fx = fx();
+    let k = key("g");
+    let stub = StubProvider::start(many(openai("s")));
+    llm(&fx, "openai", &stub.url(), &format!("{k} = 1"));
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    assert!(!text(&out).1.contains(&k), "{}", text(&out).1);
+}
