@@ -287,10 +287,12 @@ impl Llm {
     }
 
     fn anthropic_body(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Value {
-        let m: Vec<Value> = msgs
-            .iter()
-            .map(|msg| match msg {
-                Msg::User(t) => json!({"role": "user", "content": t}),
+        let mut m: Vec<Value> = Vec::new();
+        // Results answering one assistant reply go in one user message.
+        let mut open_results = false;
+        for msg in msgs {
+            match msg {
+                Msg::User(t) => m.push(json!({"role": "user", "content": t})),
                 Msg::Assistant { text, calls } => {
                     let mut c = Vec::new();
                     if let Some(t) = text {
@@ -299,12 +301,19 @@ impl Llm {
                     for k in calls {
                         c.push(json!({"type": "tool_use", "id": k.id, "name": k.name, "input": k.args}));
                     }
-                    json!({"role": "assistant", "content": c})
+                    m.push(json!({"role": "assistant", "content": c}));
                 }
-                Msg::ToolResult { id, content } => json!({"role": "user", "content":
-                    [{"type": "tool_result", "tool_use_id": id, "content": content}]}),
-            })
-            .collect();
+                Msg::ToolResult { id, content } => {
+                    let block =
+                        json!({"type": "tool_result", "tool_use_id": id, "content": content});
+                    match m.last_mut().filter(|_| open_results) {
+                        Some(last) => last["content"].as_array_mut().unwrap().push(block),
+                        None => m.push(json!({"role": "user", "content": [block]})),
+                    }
+                }
+            }
+            open_results = matches!(msg, Msg::ToolResult { .. });
+        }
         let mut body =
             json!({"model": self.model, "max_tokens": 4096, "system": system, "messages": m});
         if !tools.is_empty() {

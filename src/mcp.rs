@@ -491,7 +491,7 @@ impl Fbrain {
 }
 
 /// The project other than `project` whose mapped repos include `canon`, if any.
-fn mapped_to_other(brain: &Brain, project: &str, canon: &str) -> Option<String> {
+pub(crate) fn mapped_to_other(brain: &Brain, project: &str, canon: &str) -> Option<String> {
     brain
         .config
         .projects

@@ -783,9 +783,256 @@ fn a_scope_stops_after_200_model_turns() {
     let calls = vec![openai_call("get", json!({"note": "nope"})); 200];
     let stub = StubProvider::start(script(SHOP_CHUNKS, calls));
     llm(&fx, "openai", &stub.url(), "");
-    let out = interview(&fx).write_stdin("").output().unwrap();
+    let out = interview(&fx)
+        .write_stdin("\n".repeat(20))
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", text(&out).1);
     assert!(text(&out).1.contains("stopped after 200 model turns"));
     assert_eq!(stub.requests().len(), SHOP_CHUNKS + 200);
     assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+// Fix round 1: protocol grouping, owner control, brain notes consent, whole-run stop, repo map.
+
+fn openai_calls(names_args: Vec<(&str, serde_json::Value)>) -> (u16, String) {
+    let calls: Vec<_> = names_args
+        .into_iter()
+        .enumerate()
+        .map(|(i, (n, a))| {
+            json!({"id": format!("call_{i}"), "type": "function",
+                   "function": {"name": n, "arguments": a.to_string()}})
+        })
+        .collect();
+    (
+        200,
+        json!({"choices": [{"message": {"role": "assistant", "content": null,
+                                         "tool_calls": calls}}]})
+        .to_string(),
+    )
+}
+
+fn loop_requests(stub: &StubProvider) -> Vec<common::StubRequest> {
+    stub.requests()
+        .into_iter()
+        .filter(|r| r.body.get("tools").is_some())
+        .collect()
+}
+
+#[test]
+fn anthropic_results_of_one_reply_share_one_user_message() {
+    let fx = fx();
+    let two = (
+        200,
+        json!({"content": [
+            {"type": "tool_use", "id": "tu_a", "name": "get", "input": {"note": "x"}},
+            {"type": "tool_use", "id": "tu_b", "name": "get", "input": {"note": "y"}}]})
+        .to_string(),
+    );
+    let mut replies = vec![anthropic("s"); SHOP_CHUNKS];
+    replies.push(two);
+    replies.push(anthropic("Done"));
+    let stub = StubProvider::start(replies);
+    llm(
+        &fx,
+        "anthropic",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("c")),
+    );
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let reqs = stub.requests();
+    let msgs = reqs.last().unwrap().body["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let last = msgs.last().unwrap();
+    assert_eq!(last["role"], "user");
+    let ids: Vec<_> = last["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            (
+                b["type"].as_str().unwrap(),
+                b["tool_use_id"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(ids, vec![("tool_result", "tu_a"), ("tool_result", "tu_b")]);
+    assert_eq!(msgs[msgs.len() - 2]["role"], "assistant");
+}
+
+#[test]
+fn ten_tool_only_turns_ask_the_owner_and_done_stops() {
+    let fx = fx();
+    let calls = vec![openai_call("get", json!({"note": "nope"})); 15];
+    let stub = StubProvider::start(script(SHOP_CHUNKS, calls));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert!(
+        text(&out).1.contains(
+            "the model has made 10 tool calls without a question. Enter to continue, /done to stop:"
+        ),
+        "{}",
+        text(&out).1
+    );
+    assert_eq!(loop_requests(&stub).len(), 10);
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn the_21st_call_of_one_reply_gets_an_error_result() {
+    let fx = fx();
+    let calls: Vec<_> = (0..21).map(|_| ("get", json!({"note": "nope"}))).collect();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![openai_calls(calls), openai("Done")],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let reqs = stub.requests();
+    let msgs = reqs.last().unwrap().body["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let results: Vec<_> = msgs.iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!(results.len(), 21);
+    assert_eq!(
+        results[20]["content"],
+        "error: too many tool calls in one reply"
+    );
+    assert_ne!(
+        results[19]["content"],
+        "error: too many tool calls in one reply"
+    );
+}
+
+fn brain_note(fx: &Fx) {
+    write(
+        &fx.brain,
+        "projects/shop/decisions/Decision - Tea.md",
+        "# Tea\n\nWe sell oolong.\n",
+    );
+    commit_all(&fx.brain, "note");
+}
+
+fn remote_fx(replies: Vec<(u16, String)>) -> (Fx, StubProvider) {
+    let fx = fx();
+    brain_note(&fx);
+    let stub = StubProvider::start(replies);
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("b")),
+    );
+    (fx, stub)
+}
+
+fn tool_names(r: &common::StubRequest) -> Vec<String> {
+    r.body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_remote_run_without_brain_notes_offers_no_search_or_get() {
+    let (fx, stub) = remote_fx(script(SHOP_CHUNKS, vec![openai("Question?")]));
+    let out = interview(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.lines().any(|l| l.contains("[ ]")
+            && l.contains("brain:notes")
+            && l.contains("your non-private brain notes, through search and get")),
+        "{err}"
+    );
+    let first = loop_requests(&stub).remove(0);
+    assert_eq!(tool_names(&first), vec!["propose"]);
+    assert!(!first.body.to_string().contains("Decision - Tea"));
+}
+
+#[test]
+fn ticking_brain_notes_offers_search_get_and_the_notes() {
+    let (fx, stub) = remote_fx(script(SHOP_CHUNKS, vec![openai("Question?")]));
+    let probe = interview(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("q\n")
+        .output()
+        .unwrap();
+    let n = text(&probe)
+        .1
+        .lines()
+        .find(|l| l.contains("brain:notes"))
+        .and_then(|l| l.trim().split('.').next().map(str::to_string))
+        .expect("a brain:notes line");
+    let out = interview(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin(format!("{n}\n\n"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let first = loop_requests(&stub).remove(0);
+    let names = tool_names(&first);
+    assert!(
+        names.contains(&"search".into()) && names.contains(&"get".into()),
+        "{names:?}"
+    );
+    assert!(first.body.to_string().contains("Decision - Tea"));
+}
+
+#[test]
+fn done_in_the_first_scope_ends_the_whole_onboard_run() {
+    let fx = fx();
+    let other = fx.sb.root.join("kiosk");
+    write(&other, "README.md", "Kiosk prints tickets.\n");
+    common::git(&other, &["init", "-q"]);
+    commit_all(&other, "add readme");
+    let stub = StubProvider::start(many(openai("Question?")));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = fx
+        .sb
+        .cmd()
+        .arg("onboard")
+        .arg("--repo")
+        .arg(&fx.repo)
+        .arg("--repo")
+        .arg(&other)
+        .write_stdin("/done\n")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert_eq!(loop_requests(&stub).len(), 1);
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn a_repo_mapped_to_another_project_is_refused() {
+    let fx = fx();
+    let canon = fx.repo.canonicalize().unwrap().display().to_string();
+    let cfg = fx.brain.join(".fbrain.toml");
+    let mut t = fs::read_to_string(&cfg).unwrap();
+    t.push_str(&format!("\n[projects.other]\nrepos = ['{canon}']\n"));
+    fs::write(&cfg, t).unwrap();
+    commit_all(&fx.brain, "map");
+    let stub = StubProvider::start(many(openai("s")));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!("repo {canon} is already mapped to project other")),
+        "{err}"
+    );
+    assert!(stub.requests().is_empty());
 }
