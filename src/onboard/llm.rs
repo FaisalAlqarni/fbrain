@@ -77,9 +77,25 @@ fn parse_config() -> Result<Option<LlmConfig>> {
     Ok(Some(cfg))
 }
 
+/// `scheme://host[:port]` of `base_url`: no path, userinfo, query or fragment, which may hold a
+/// key. `None` when it does not parse or has no host.
+fn origin(base_url: &str) -> Option<String> {
+    let u = url::Url::parse(base_url).ok()?;
+    let host = u.host_str()?;
+    Some(match u.port() {
+        Some(p) => format!("{}://{host}:{p}", u.scheme()),
+        None => format!("{}://{host}", u.scheme()),
+    })
+}
+
+/// `base_url <origin>`, or just `base_url` when there is no origin to show.
+fn shown(base_url: &str) -> String {
+    origin(base_url).map_or("base_url".into(), |o| format!("base_url {o}"))
+}
+
 /// `base_url` as a parsed http or https URL without userinfo, query or fragment.
 fn parse_base(base_url: &str) -> Result<url::Url> {
-    let bad = || anyhow!("base_url {base_url} is not a valid http or https URL");
+    let bad = || anyhow!("{} is not a valid http or https URL", shown(base_url));
     let u = url::Url::parse(base_url).map_err(|_| bad())?;
     let ok = matches!(u.scheme(), "http" | "https")
         && u.host().is_some()
@@ -150,24 +166,29 @@ impl Llm {
         let parsed = parse_base(&base_url)?;
         // Plain http is only for a loopback host, whatever the test knob says.
         if parsed.scheme() == "http" && !is_loopback(&parsed) {
-            bail!("base_url {base_url} uses http; use https for a remote endpoint");
+            bail!(
+                "{} uses http; use https for a remote endpoint",
+                shown(&base_url)
+            );
         }
         let local = is_local(&base_url);
         let path = config::config_file()?;
+        // The key is in the file whether or not `api_key_env` wins.
+        if cfg.api_key.is_some() {
+            warn_if_readable(&path);
+        }
         let key = match (&cfg.api_key_env, &cfg.api_key) {
             (Some(var), _) => match std::env::var(var) {
                 Ok(v) if !v.is_empty() => Some(v),
                 _ => bail!("[llm] api_key_env names {var}, which is not set"),
             },
-            (None, Some(k)) => {
-                warn_if_readable(&path);
-                Some(k.clone())
-            }
+            (None, Some(k)) => Some(k.clone()),
             (None, None) => None,
         };
         if key.is_none() && !local {
             bail!(
-                "no API key for {base_url}: set api_key_env or api_key in [llm] in {}",
+                "no API key for {}: set api_key_env or api_key in [llm] in {}",
+                origin(&base_url).unwrap_or_default(),
                 path.display()
             );
         }
@@ -219,7 +240,7 @@ impl Llm {
             Ok(r) if (300..400).contains(&r.status()) => {
                 bail!(
                     "{} answered {}: redirects are not followed",
-                    self.base_url,
+                    self.shown(),
                     r.status()
                 )
             }
@@ -227,27 +248,33 @@ impl Llm {
             Err(ureq::Error::Status(code, _)) if (300..400).contains(&code) => {
                 bail!(
                     "{} answered {code}: redirects are not followed",
-                    self.base_url
+                    self.shown()
                 )
             }
             Err(ureq::Error::Status(code, r)) => {
                 let text = r.into_string().unwrap_or_default();
-                bail!("{} answered {code}: {}", self.base_url, self.scrub(&text));
+                bail!("{} answered {code}: {}", self.shown(), self.scrub(&text));
             }
-            Err(ureq::Error::Transport(t)) => bail!("cannot reach {}: {t}", self.base_url),
+            Err(ureq::Error::Transport(t)) => bail!("cannot reach {}: {t}", self.shown()),
         };
         let v: Value = serde_json::from_reader(resp.into_reader())
-            .with_context(|| format!("{} sent a reply that is not JSON", self.base_url))?;
+            .with_context(|| format!("{} sent a reply that is not JSON", self.shown()))?;
         Ok(self.parse(&v))
     }
 
-    /// Error-body text safe to print: secret shapes and this run's own key removed, 300 chars.
+    /// The endpoint as errors show it: `scheme://host[:port]`.
+    pub fn shown(&self) -> String {
+        origin(&self.base_url).unwrap_or_default()
+    }
+
+    /// Error-body text safe to print: this run's own key first (`redact` could cut it short),
+    /// then secret shapes, then 300 chars.
     fn scrub(&self, body: &str) -> String {
-        let mut t = redact(body);
+        let mut t = body.to_string();
         if let Some(k) = self.key.as_deref().filter(|k| !k.is_empty()) {
             t = t.replace(k, "[redacted]");
         }
-        t.chars().take(300).collect()
+        redact(&t).chars().take(300).collect()
     }
 
     fn openai_body(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Value {
