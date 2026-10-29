@@ -63,6 +63,7 @@ fn mapped_cwd_gets_profile_project_brief_and_rules() {
         out.contains("Do not answer questions about Faisal's projects"),
         "{out}"
     );
+    assert!(out.contains("/mcp__fbrain__onboard"), "{out}");
 }
 
 #[test]

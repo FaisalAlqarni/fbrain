@@ -135,3 +135,31 @@ fn a_private_review_item_is_dropped() {
     );
     assert!(!done.to_string().contains("secret pay"), "{done}");
 }
+
+#[test]
+fn a_mapped_project_without_a_review_item_is_not_collected() {
+    let sb = Sandbox::new();
+    let (b, _) = fixture(&sb, false);
+    let tea = sb.root.join("tea");
+    fs::create_dir_all(&tea).unwrap();
+    git(&tea, &["init", "-q"]);
+    write(&tea, "t.txt", "t");
+    commit_at(&tea, "2026-10-02", "tea work");
+    let cfg = b.join(".fbrain.toml");
+    let mut t = fs::read_to_string(&cfg).unwrap();
+    t.push_str(&format!(
+        "\n[projects.tea]\nrepos = ['{}']\n",
+        tea.canonicalize().unwrap().display()
+    ));
+    fs::write(&cfg, t).unwrap();
+    commit_at(&b, "2026-09-01", "map tea");
+    let v = client(&sb, &b).ok("onboard", json!({"scope": "review"}));
+    let ids: Vec<_> = v["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"git:shop"), "{ids:?}");
+    assert!(!ids.iter().any(|i| i.ends_with(":tea")), "{ids:?}");
+}

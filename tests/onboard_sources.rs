@@ -84,7 +84,7 @@ fn claude_fixture(sb: &Sandbox, r: &Path) {
         "aaaaaaaa-1",
         "<command-name>/x</command-name>",
     ));
-    lines.push("this is not json".to_string());
+    lines.push(r#"this is not json "user""#.to_string());
     write_claude_log(sb, "-shop/a.jsonl", &lines);
 }
 
@@ -444,4 +444,45 @@ fn a_repo_that_is_not_a_git_repo_says_the_worktree_list_is_unavailable() {
             .ends_with("(worktree list unavailable)"),
         "{v}"
     );
+}
+
+#[test]
+fn a_codex_agents_md_injection_is_not_an_owner_message() {
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    write_codex_log(
+        &sb,
+        "2026/03/05/rollout-1.jsonl",
+        "12345678-aaaa",
+        &path(&r),
+        &[
+            ("user", "# AGENTS.md instructions for /x\n\nbe brief"),
+            ("user", "prefer small diffs"),
+        ],
+    );
+    let mut c = client(&sb);
+    let v = list(&mut c, "shop", &r);
+    assert_eq!(source(&v, "sessions:shop")["items"], 1, "{v}");
+    let text = chunk_text(&mut c, &r, "sessions:shop");
+    assert!(
+        text.contains("prefer small diffs") && !text.contains("be brief"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_line_that_names_neither_user_nor_session_meta_is_not_parsed() {
+    let sb = Sandbox::new();
+    let r = repo(&sb);
+    write_claude_log(
+        &sb,
+        "-shop/a.jsonl",
+        &[
+            common::claude_user(&path(&r), "aaaaaaaa-1", "use tabs"),
+            "{broken assistant line".to_string(),
+        ],
+    );
+    let v = list(&mut client(&sb), "shop", &r);
+    let label = source(&v, "sessions:shop")["label"].as_str().unwrap();
+    assert!(!label.contains("unreadable"), "{label}");
 }

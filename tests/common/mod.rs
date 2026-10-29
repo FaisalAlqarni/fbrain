@@ -143,6 +143,7 @@ impl Sandbox {
             "FBRAIN_TEST_FAKE_VERSION",
             "FBRAIN_TEST_CHUNK_TOKENS",
             "FBRAIN_TEST_TREAT_AS_REMOTE",
+            "FBRAIN_TEST_REDUCE_CHARS",
         ] {
             cmd.env_remove(var);
         }

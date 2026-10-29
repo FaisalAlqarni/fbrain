@@ -356,3 +356,87 @@ fn a_symlinked_docs_folder_is_not_read() {
     assert_eq!(source(&v, "docs:shop")["items"], 1);
     assert_eq!(source(&v, "docs:shop")["label"], "README and 0 docs files");
 }
+
+fn user_config(sb: &Sandbox, text: &str) {
+    fs::create_dir_all(sb.config_dir()).unwrap();
+    fs::write(sb.config_dir().join("config.toml"), text).unwrap();
+}
+
+#[test]
+fn a_blank_summary_is_refused() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    commits(&r, 1, 10);
+    let mut c = client(&sb);
+    let v = consent(&mut c, &r);
+    let e = c.call(
+        "onboard_summary",
+        json!({"cursor": v["cursor"], "summary": "  \n "}),
+    );
+    assert_eq!(e["isError"], true);
+    assert_eq!(e["content"][0]["text"], "summary is empty");
+}
+
+#[test]
+fn a_second_list_sees_a_new_commit() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    commits(&r, 1, 10);
+    let mut c = client(&sb);
+    assert_eq!(source(&list(&mut c, &r), "git:shop")["items"], 1);
+    write(&r, "g.txt", "x");
+    commit_all(&r, "later");
+    assert_eq!(source(&list(&mut c, &r), "git:shop")["items"], 2);
+}
+
+#[test]
+fn the_llm_chunk_size_does_not_apply_over_mcp() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    commits(&r, 3, 200);
+    user_config(
+        &sb,
+        "[llm]\nprovider = \"openai\"\nbase_url = \"http://127.0.0.1:1\"\nmodel = \"m\"\nchunk_tokens = 20\n",
+    );
+    let v = consent(&mut client(&sb), &r);
+    assert_eq!(v["chunk"]["of"], 1, "{v}");
+}
+
+#[test]
+fn an_item_cut_to_fit_a_chunk_is_counted_in_the_label() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    commits(&r, 1, 400);
+    let v = list(&mut with_chunk_tokens(&sb, "20"), &r);
+    let label = source(&v, "git:shop")["label"].as_str().unwrap();
+    assert!(label.ends_with("(1 items cut to fit a chunk)"), "{label}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_folder_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    commits(&r, 1, 10);
+    let mut c = client(&sb);
+    let v = consent(&mut c, &r);
+    answer(&mut c, &v["cursor"], "s1");
+    let mode = fs::metadata(sb.root.join("cache/onboard"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+}
+
+#[test]
+fn the_next_text_tells_the_agent_to_present_sessions_as_off() {
+    let sb = Sandbox::new();
+    let r = empty_repo(&sb);
+    let v = list(&mut client(&sb), &r);
+    let next = v["next"].as_str().unwrap();
+    assert!(
+        next.contains("Present every sessions:* source as off unless the owner turns it on"),
+        "{next}"
+    );
+}

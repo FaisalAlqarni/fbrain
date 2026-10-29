@@ -116,11 +116,12 @@ fn a_large_done_reply_is_paged() {
         );
     }
     assert_eq!(v["pages"], 2, "{}", v["pages"]);
-    assert_eq!(v["summaries"].as_array().unwrap().len(), 20);
+    // The instructions take some of page 1's room: 19 of 4000 characters fit, not 20.
+    assert_eq!(v["summaries"].as_array().unwrap().len(), 19);
     let p2 = c.ok("onboard_page", json!({"page": 2}));
     assert_eq!(p2["page"], 2);
     assert_eq!(p2["pages"], 2);
-    assert_eq!(p2["summaries"].as_array().unwrap().len(), 10);
+    assert_eq!(p2["summaries"].as_array().unwrap().len(), 11);
     let e = c.call("onboard_page", json!({"page": 3}));
     assert_eq!(e["isError"], true);
     assert_eq!(e["content"][0]["text"], "no page 3; pages are 1 to 2");
@@ -256,4 +257,56 @@ fn map_repo_holds_the_canonical_repo_path() {
         text.contains(&format!("map_repo: {}", canon.display())),
         "{text}"
     );
+}
+
+#[test]
+fn an_unreadable_note_is_left_out_like_a_hidden_one() {
+    let sb = Sandbox::new();
+    let b = brain(&sb, true);
+    fs::write(
+        b.join("projects/shop/decisions/Decision - Broken.md"),
+        [0xff, 0xfe, 0xfd],
+    )
+    .unwrap();
+    let r = repo(&sb);
+    let v = done(&mut client(&sb, &b, &[]), &r);
+    let all = v.to_string();
+    assert!(!all.contains("Broken"), "{all}");
+    assert!(strings(&v["paths"]).contains(&"projects/shop/decisions/Decision - Cash only.md"));
+}
+
+#[test]
+fn notes_and_instructions_count_against_the_first_page() {
+    let sb = Sandbox::new();
+    let b = brain(&sb, true);
+    write(
+        &b,
+        "projects/shop/BRIEF.md",
+        &format!("# Shop\n\n{}\n", "w".repeat(30_000)),
+    );
+    git(&b, &["add", "-A"]);
+    commit_all(&b, "long brief");
+    let r = repo(&sb);
+    for i in 1..=30 {
+        write(&r, &format!("f{i}.txt"), "x");
+        commit_all(&r, &format!("c{i}\n\n{}", "g".repeat(200)));
+    }
+    let mut c = client(&sb, &b, &[("FBRAIN_TEST_CHUNK_TOKENS", "100")]);
+    let mut v = c.ok(
+        "onboard",
+        json!({"scope": "shop", "repo": r, "consent": ["git:shop"]}),
+    );
+    while v["done"] != true {
+        v = c.ok(
+            "onboard_summary",
+            json!({"cursor": v["cursor"], "summary": "s".repeat(4000)}),
+        );
+    }
+    let first = v["summaries"].as_array().unwrap().len();
+    let p2 = c.ok("onboard_page", json!({"page": 2}));
+    let second = p2["summaries"].as_array().unwrap().len();
+    assert_eq!(first + second, 30);
+    // 80 000 minus the 30 000 character brief and the instructions leaves room for 11 or fewer.
+    assert!(first <= 11, "{first}");
+    assert_eq!(v["pages"], 2);
 }

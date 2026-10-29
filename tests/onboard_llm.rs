@@ -346,7 +346,7 @@ fn a_remote_endpoint_without_a_key_is_refused() {
     let (_, err) = text(&out);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(
-        err.contains(&format!("no API key for {}", stub.url())),
+        err.contains(&format!("no API key for {}:", stub.url())),
         "{err}"
     );
     assert!(stub.requests().is_empty());
@@ -394,11 +394,13 @@ fn onboard_summarises_every_repo_for_me_and_for_each_project() {
         .arg(&fx.repo)
         .arg("--repo")
         .arg(&other)
-        .write_stdin("")
+        .write_stdin("/next\n/next\n/next\n")
         .output()
         .unwrap();
     let (o, err) = text(&out);
     assert!(out.status.success(), "{err}");
+    // One loop per scope: Me, then each project.
+    assert_eq!(loop_requests(&stub).len(), 3, "{err}");
     // A chunk the Me pass cached is not requested again for its project: no two summarise
     // requests (the ones without tools) are alike.
     let sums: Vec<String> = stub
@@ -417,11 +419,21 @@ fn onboard_summarises_every_repo_for_me_and_for_each_project() {
 
 #[test]
 fn a_base_url_that_is_not_http_is_refused() {
-    for url in [
-        "localhost:11434/v1",
-        "ftp://localhost",
-        "http://u:p@localhost",
-        "http://localhost/?k=v",
+    for (url, want) in [
+        ("localhost:11434/v1", "base_url is not a valid"),
+        ("ftp://localhost", "base_url ftp://localhost is not a valid"),
+        (
+            "http://u:p@localhost",
+            "base_url http://localhost is not a valid",
+        ),
+        (
+            "http://localhost/?k=v",
+            "base_url http://localhost is not a valid",
+        ),
+        (
+            "https://user:PW1234@host.example:8443/v1/x?key=PW1234#PW1234",
+            "base_url https://host.example:8443 is not a valid",
+        ),
     ] {
         let fx = fx();
         llm(&fx, "openai", url, "api_key = \"k\"");
@@ -429,16 +441,22 @@ fn a_base_url_that_is_not_http_is_refused() {
         let (_, err) = text(&out);
         assert_eq!(out.status.code(), Some(1), "{url}: {err}");
         assert!(
-            err.contains(&format!("base_url {url} is not a valid http or https URL")),
+            err.contains(&format!("{want} http or https URL")),
             "{url}: {err}"
         );
+        assert!(!err.contains("PW1234") && !err.contains("/v1/x"), "{err}");
     }
 }
 
 #[test]
 fn plain_http_to_a_remote_host_is_refused() {
     let fx = fx();
-    llm(&fx, "openai", "http://api.example.com", "api_key = \"k\"");
+    llm(
+        &fx,
+        "openai",
+        "http://api.example.com/v1/x",
+        "api_key = \"k\"",
+    );
     let out = interview(&fx).write_stdin("").output().unwrap();
     let (_, err) = text(&out);
     assert_eq!(out.status.code(), Some(1), "{err}");
@@ -878,7 +896,7 @@ fn ten_tool_only_turns_ask_the_owner_and_done_stops() {
     assert!(out.status.success(), "{}", text(&out).1);
     assert!(
         text(&out).1.contains(
-            "the model has made 10 tool calls without a question. Enter to continue, /done to stop:"
+            "the model has made 10 tool calls without a question. Enter to continue, /next to move on, /done to stop:"
         ),
         "{}",
         text(&out).1
@@ -1096,4 +1114,424 @@ fn a_remote_review_with_brain_notes_ticked_proceeds() {
         .unwrap();
     assert!(out.status.success(), "{}", text(&out).1);
     assert!(!loop_requests(&stub).is_empty());
+}
+
+// Final fix wave.
+
+fn kiosk(fx: &Fx) -> PathBuf {
+    let other = fx.sb.root.join("kiosk");
+    write(&other, "README.md", "Kiosk prints tickets.\n");
+    common::git(&other, &["init", "-q"]);
+    commit_all(&other, "add readme");
+    other
+}
+
+fn onboard(fx: &Fx, repos: &[&PathBuf]) -> assert_cmd::Command {
+    let mut c = fx.sb.cmd();
+    c.arg("onboard");
+    for r in repos {
+        c.arg("--repo").arg(r);
+    }
+    c
+}
+
+/// Chunks the Me scope summarises for the repos `shop` and `kiosk`: docs and git of each.
+const ME_CHUNKS: usize = 4;
+
+#[test]
+fn next_ends_a_scope_and_done_ends_the_run() {
+    let fx = fx();
+    let other = kiosk(&fx);
+    let mut replies = vec![openai("s"); ME_CHUNKS];
+    replies.extend([
+        openai("Me question?"),
+        openai("Shop question?"),
+        openai_call("propose", brief_args("projects/kiosk/BRIEF.md")),
+        openai("Kiosk question?"),
+    ]);
+    let stub = StubProvider::start(replies);
+    llm(&fx, "openai", &stub.url(), "");
+    let out = onboard(&fx, &[&fx.repo, &other])
+        .write_stdin("/next\n/next\n/done\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    assert_eq!(loop_requests(&stub).len(), 4, "{err}");
+    assert!(err.contains("next: project shop"), "{err}");
+    assert!(err.contains("next: project kiosk"), "{err}");
+    assert_eq!(
+        err.matches("(type /next to move on, /done to finish)")
+            .count(),
+        1,
+        "{err}"
+    );
+    let list = inbox_json(&fx);
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert!(
+        list[0].to_string().contains("projects/kiosk/BRIEF.md"),
+        "{list}"
+    );
+    assert_eq!(last_line(&out), "proposals made: 1; run fbrain review");
+}
+
+#[test]
+fn next_at_the_checkpoint_moves_to_the_next_scope() {
+    let fx = fx();
+    let mut replies = vec![openai("s"); 2];
+    replies.extend(vec![openai_call("get", json!({"note": "nope"})); 10]);
+    replies.push(openai("Shop question?"));
+    let stub = StubProvider::start(replies);
+    llm(&fx, "openai", &stub.url(), "");
+    let out = onboard(&fx, &[&fx.repo])
+        .write_stdin("/next\n/next\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("next: project shop"), "{err}");
+    assert_eq!(loop_requests(&stub).len(), 11, "{err}");
+}
+
+#[test]
+fn a_stop_in_a_later_scope_says_nothing_more_was_sent_and_keeps_the_count() {
+    let fx = fx();
+    let stub = StubProvider::start(script(2, vec![openai("Me question?")]));
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("b")),
+    );
+    let out = onboard(&fx, &[&fx.repo])
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("\n/next\nq\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("stopped; nothing more was sent"), "{err}");
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn a_mapped_repo_is_refused_before_the_me_scope_sends_anything() {
+    let fx = fx();
+    let canon = fx.repo.canonicalize().unwrap().display().to_string();
+    let cfg = fx.brain.join(".fbrain.toml");
+    let mut t = fs::read_to_string(&cfg).unwrap();
+    t.push_str(&format!("\n[projects.other]\nrepos = ['{canon}']\n"));
+    fs::write(&cfg, t).unwrap();
+    commit_all(&fx.brain, "map");
+    let stub = StubProvider::start(many(openai("s")));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = onboard(&fx, &[&fx.repo]).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("is already mapped to project other"), "{err}");
+    assert!(stub.requests().is_empty());
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn an_empty_map_reply_is_retried_once() {
+    let fx = fx();
+    let stub = StubProvider::start(vec![
+        openai("s"),
+        openai(""),
+        openai("s2"),
+        openai("Question?"),
+    ]);
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert_eq!(stub.requests().len(), 4);
+    // The summarise instructions name no MCP tool: the built-in path has none.
+    let system = stub.requests()[0].body["messages"][0]["content"].to_string();
+    assert!(!system.contains("onboard_summary"), "{system}");
+}
+
+#[test]
+fn two_empty_map_replies_stop_with_the_cache_count() {
+    let fx = fx();
+    let stub = StubProvider::start(vec![openai("s"), openai(""), openai("")]);
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(&format!(
+            "{} sent no text for git:shop twice; 1 of 2 chunks are cached, rerun to continue",
+            stub.url()
+        )),
+        "{err}"
+    );
+    assert_eq!(stub.requests().len(), 3);
+}
+
+#[test]
+fn an_error_body_that_echoes_the_key_is_scrubbed() {
+    let fx = fx();
+    // A known prefix with a dot in it: `redact` alone would cut the key short.
+    let k = format!("{}{}.{}", "sk-", "a".repeat(20), "tail12345");
+    let stub = StubProvider::start(vec![(401, format!("bad key {k} given"))]);
+    llm(&fx, "openai", &stub.url(), &format!("api_key = \"{k}\""));
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("answered 401"), "{err}");
+    assert!(!err.contains("tail12345") && !err.contains(&k), "{err}");
+    assert!(err.contains("[redacted]"), "{err}");
+}
+
+#[test]
+fn a_base_url_path_is_not_echoed_in_the_missing_key_error() {
+    let fx = fx();
+    llm(&fx, "openai", "https://api.example.com/v1/deep", "");
+    let out = interview(&fx).write_stdin("").output().unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("no API key for https://api.example.com:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_empty_assistant_turn_is_not_sent_back() {
+    let fx = fx();
+    let empty = (200, json!({"content": []}).to_string());
+    let mut replies = vec![anthropic("s"); SHOP_CHUNKS];
+    replies.extend([empty, anthropic("Question?")]);
+    let stub = StubProvider::start(replies);
+    llm(
+        &fx,
+        "anthropic",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("c")),
+    );
+    let out = interview(&fx).write_stdin("go\n/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let last = stub.requests().last().unwrap().body["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(last.iter().all(|m| m["role"] != "assistant"), "{last:?}");
+    assert_eq!(text(&out).0.lines().filter(|l| l.is_empty()).count(), 0);
+}
+
+#[test]
+fn a_summary_budget_triggers_one_reduce_completion() {
+    let fx = fx();
+    let big = "x".repeat(100);
+    let stub = StubProvider::start(vec![
+        openai(&big),
+        openai(&big),
+        openai("short"),
+        openai("Question?"),
+    ]);
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx)
+        .env("FBRAIN_TEST_REDUCE_CHARS", "150")
+        .write_stdin("/done\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    let reqs = stub.requests();
+    assert_eq!(reqs.len(), 4, "{err}");
+    assert!(reqs[2].body.get("tools").is_none());
+    let user = reqs[2].body["messages"][1]["content"].as_str().unwrap();
+    assert_eq!(user.matches(&big).count(), 2, "{user}");
+    let system = reqs[3].body["messages"][0]["content"].as_str().unwrap();
+    assert!(
+        system.contains("short") && !system.contains(&big),
+        "{system}"
+    );
+    assert!(err.contains("k tokens of context per turn"), "{err}");
+}
+
+#[test]
+fn a_local_endpoint_also_prints_the_context_size() {
+    let fx = fx();
+    let stub = StubProvider::start(script(SHOP_CHUNKS, vec![openai("Question?")]));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(
+        text(&out).1.contains("k tokens of context per turn"),
+        "{}",
+        text(&out).1
+    );
+}
+
+#[test]
+fn a_long_model_name_is_cut_in_proposed_by() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![
+            openai_call("propose", brief_args("projects/shop/BRIEF.md")),
+            openai("Anything else?"),
+        ],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let t = fs::read_to_string(config_file(&fx)).unwrap();
+    fs::write(
+        config_file(&fx),
+        t.replace(
+            "model = \"m1\"",
+            &format!("model = \"{}\"", "m".repeat(100)),
+        ),
+    )
+    .unwrap();
+    let out = interview(&fx).write_stdin("/done\n").output().unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let by = inbox_json(&fx)[0]["proposed_by"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(by.chars().count(), 64, "{by}");
+    assert!(by.starts_with("onboard:mmm"));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_api_key_next_to_api_key_env_still_warns_about_the_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = fx();
+    let stub = StubProvider::start(many(openai("s")));
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key_env = \"FB_KEY\"\napi_key = \"{}\"", key("e")),
+    );
+    let cfg = config_file(&fx);
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o644)).unwrap();
+    let out = interview(&fx)
+        .env("FB_KEY", key("f"))
+        .write_stdin("")
+        .output()
+        .unwrap();
+    assert!(
+        text(&out)
+            .1
+            .contains("holds an API key and other users can read it"),
+        "{}",
+        text(&out).1
+    );
+}
+
+#[test]
+fn a_model_that_calls_get_with_brain_notes_unticked_gets_an_error() {
+    let (fx, stub) = remote_fx(script(
+        SHOP_CHUNKS,
+        vec![
+            openai_calls(vec![
+                (
+                    "get",
+                    json!({"note": "projects/shop/decisions/Decision - Tea.md"}),
+                ),
+                ("search", json!({"query": "oolong"})),
+            ]),
+            openai("Question?"),
+        ],
+    ));
+    let out = interview(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("\n/done\n")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    let msgs = stub.requests().last().unwrap().body["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let results: Vec<_> = msgs.iter().filter(|m| m["role"] == "tool").collect();
+    assert_eq!(results.len(), 2);
+    for r in results {
+        assert!(r["content"].as_str().unwrap().starts_with("error: "), "{r}");
+        assert!(!r["content"].to_string().contains("oolong"), "{r}");
+    }
+}
+
+fn propose_calls(range: std::ops::Range<usize>) -> (u16, String) {
+    openai_calls(
+        range
+            .map(|i| {
+                (
+                    "propose",
+                    brief_args(&format!("projects/shop/decisions/Decision - N{i:02}.md")),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn a_scope_stops_after_300_tool_calls() {
+    let fx = fx();
+    let calls: Vec<_> = (0..20).map(|_| ("get", json!({"note": "nope"}))).collect();
+    let stub = StubProvider::start(script(SHOP_CHUNKS, vec![openai_calls(calls); 16]));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("\n".repeat(5)).output().unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("stopped after 300 tool calls in one scope"),
+        "{err}"
+    );
+    assert_eq!(loop_requests(&stub).len(), 16);
+    assert_eq!(last_line(&out), "proposals made: 0; run fbrain review");
+}
+
+#[test]
+fn a_run_stops_after_50_proposals() {
+    let fx = fx();
+    let stub = StubProvider::start(script(
+        SHOP_CHUNKS,
+        vec![
+            propose_calls(0..20),
+            propose_calls(20..40),
+            propose_calls(40..60),
+        ],
+    ));
+    llm(&fx, "openai", &stub.url(), "");
+    let out = interview(&fx).write_stdin("\n").output().unwrap();
+    let (_, err) = text(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("stopped after 50 proposals in one run"),
+        "{err}"
+    );
+    assert_eq!(loop_requests(&stub).len(), 3);
+    assert_eq!(last_line(&out), "proposals made: 50; run fbrain review");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_consent_label_is_printed_without_escape_sequences() {
+    let fx = fx();
+    let bin = fx.sb.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // `auth status` works; the PR list fails with an escape sequence on its first stderr line.
+    common::write_gh_stub(
+        &bin,
+        "if [ \"$1\" = auth ]; then exit 0; fi\nprintf '\\033[31mred\\n' >&2\nexit 1",
+    );
+    let stub = StubProvider::start(many(openai("s")));
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("b")),
+    );
+    let out = interview(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("q\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert!(err.contains("github:shop"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err:?}");
 }
