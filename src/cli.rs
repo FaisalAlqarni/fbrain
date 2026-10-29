@@ -853,10 +853,13 @@ pub fn run(cli: Cli) -> Result<()> {
             refuse_llm_in_brain(&brain)?;
             if answers.is_none() && !print_questions {
                 if let Some(llm) = crate::onboard::llm::Llm::from_config()? {
-                    let n =
-                        crate::onboard::driver::onboard(&brain, &repos, &llm, cli.brain.clone())?;
-                    println!("proposals made: {n}; run fbrain review");
-                    return Ok(());
+                    // Prints the proposals line itself, also when a scope fails.
+                    return crate::onboard::driver::onboard(
+                        &brain,
+                        &repos,
+                        &llm,
+                        cli.brain.clone(),
+                    );
                 }
                 bail!(no_model_message("fbrain onboard")?);
             }
