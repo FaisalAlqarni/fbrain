@@ -37,9 +37,9 @@ api_key_env = "OPENAI_API_KEY" # or api_key = "..."
 chunk_tokens = 3000            # optional
 ```
 
-A local endpoint (`localhost`, `127.0.0.1`, `[::1]`) needs no key and gets every source without a prompt, with chunks of 3000 tokens unless `chunk_tokens` is set. Any other endpoint needs a key, shows the source list with sizes first, starts with session logs unticked and sends nothing until Enter. If `api_key` is set and other users can read the file, fbrain warns on stderr; run `chmod 600` on it. `fbrain init` and `doctor --fix` keep this table, comments and the file mode.
+A local endpoint (`localhost`, `127.0.0.1`, `[::1]`) needs no key and gets every source without a prompt, with chunks of 3000 tokens unless `chunk_tokens` is set. `chunk_tokens` and the 3000 default apply to the built-in driver only; an agent over MCP always gets chunks of 8000 tokens. Any other endpoint needs a key, shows the source list with sizes first, starts with session logs unticked and sends nothing until Enter. If `api_key` is in the file and other users can read it (Unix only; Windows has no such check), fbrain warns on stderr, also when `api_key_env` is set too; run `chmod 600` on it. `fbrain init` and `doctor --fix` keep this table, comments and the file mode.
 
-Onboarding caches chunk summaries in `<cache dir>/onboard`, one file per chunk, outside the brain. The built-in driver stops after 10 tool-only turns (it asks you), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. A run against a remote endpoint that includes `brain:notes` sends your non-private notes through `search` and `get`; a remote review needs it.
+Onboarding caches chunk summaries in `<cache dir>/onboard`, one file per chunk, outside the brain. The built-in driver stops after 10 tool-only turns (it asks you; Enter continues, `/next` moves to the next scope, `/done` ends the run), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. Type `/next` at any question to end the current scope, or `/done` to end the run. When the chunk summaries total more than 24,000 characters (local) or 160,000 (remote), the driver summarises them again in groups until they fit before it drafts. On Unix the cache folder is created with mode 0700. A run against a remote endpoint that includes `brain:notes` sends your non-private notes through `search` and `get`; a remote review needs it.
 
 ## Model
 
@@ -74,6 +74,7 @@ re-embeds every chunk on the next command.
 | `FBRAIN_TEST_MODEL_DIR` | A folder holding the default model's files (`tokenizer.json`, `onnx/model_q4.onnx`, `onnx/model_q4.onnx_data`). Replaces Hugging Face as the download source. Tests that need a model read it and fail when it is unset. |
 | `FBRAIN_TEST_CHUNK_TOKENS` | Size of an onboarding chunk in tokens (four characters each), above the built-in 8000. Tests use small values to get several chunks from a small repo. |
 | `FBRAIN_TEST_TREAT_AS_REMOTE=1` | An `[llm]` endpoint on `localhost` counts as remote, so the consent prompt and the key check apply. Tests use it with the local stub provider. |
+| `FBRAIN_TEST_REDUCE_CHARS` | The character budget for summaries in the built-in driver, above the built-in 24,000 (local) and 160,000 (remote). Tests use a small value to trigger the reduce step. |
 | `FBRAIN_TEST_START_WAIT_MS` | How long a client waits for a resident process it started to become ready (default 3000). CI raises it because many tests load the model at once. |
 
 ## Test model

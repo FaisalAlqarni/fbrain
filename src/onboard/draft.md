@@ -22,7 +22,7 @@ Draft only the notes that fit the scope. For `me`, that is `ME.md` and `me/Patte
 
 Every fact in a draft comes from a summary or from the owner's answer. Do not add anything else.
 
-- Keep the source refs from the summaries, in the form `[<ref>]`, at the end of the point they support.
+- Keep the source refs from the summaries in square brackets at the end of the point they support, for example `[commit 4172591]`, `[PR #12]` or `[claude session 1a2b3c4d 2026-03-04]`. Copy the ref as the summary gives it. A chunk number is not a ref.
 - Set `source` on `propose` to the refs, or to `owner interview` when the owner gave the fact in conversation.
 - Leave a section out when nothing supports it. Do not fill it with a guess.
 
@@ -51,5 +51,5 @@ When `items` is present this is a review, not a first onboarding. Each item is a
 - Use the summaries to settle each item first. Ask the owner only about items the history does not settle.
 - A note that is still right needs no proposal.
 - A note the history changed gets an `update` proposal that keeps every line still true.
-- A note the history replaced gets a `supersede` proposal; a fact that is no longer true gets an invalidation.
+- A note the history replaced gets a `supersede` proposal; a fact that is no longer true gets an `invalidate` proposal.
 - An item with kind `OpenQuestion` or `Goal` is answered from the summaries or by asking the owner.

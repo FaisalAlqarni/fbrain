@@ -84,7 +84,7 @@ fbrain interview app1
 fbrain interview --review
 ```
 
-`onboard` covers you and the repos you name. `interview <project>` covers one project, using the repo already mapped to it or `--repo PATH`. `interview --review` covers stale notes, expired facts, changed sources, old status notes, open questions and goals. Without an `[llm]` table and without `--answers`, these commands print how to start from an agent or how to configure a provider, and exit 1.
+`onboard` covers you, then each repo you name, one scope after another. Type `/next` to end the current scope and move on, or `/done` to end the run. `interview <project>` covers one project, using the repo already mapped to it or `--repo PATH`. `interview --review` covers stale notes, expired facts, changed sources, old status notes, open questions and goals. Without an `[llm]` table and without `--answers`, these commands print how to start from an agent or how to configure a provider, and exit 1.
 
 `--answers FILE` still works without any model: it reads answers from a TOML file and makes the same proposals. `--print-questions` (and `--print-items` with `--review`) show what is open. Run them with `--json` to see the scan.
 
@@ -92,20 +92,22 @@ fbrain interview --review
 
 For each project, from its mapped repo:
 
-- the README, the markdown files under `docs/`, and `CONTEXT.md`, `CLAUDE.md` and `AGENTS.md`;
+- the README, the markdown files under `docs/`, and the agent context files `CONTEXT.md`, `CLAUDE.md`, `AGENTS.md`, `.cursorrules` and `.github/copilot-instructions.md`;
 - the git log: subject, body, date and the files each commit touched, without diffs;
 - pull requests and issues, if the `gh` CLI is installed and logged in (capped at 1000 of each);
 - your session messages from Claude Code (`$CLAUDE_CONFIG_DIR/projects`, default `~/.claude/projects`) and Codex (`$CODEX_HOME/sessions`, default `~/.codex/sessions`) whose working directory is the repo or one of its git worktrees.
 
-Only the messages you typed are read from session logs. Agent replies, tool results, meta entries and injected blocks are dropped. opencode session logs are not read. A symlinked docs or context file, or a file inside a symlinked folder, is never read if it resolves outside the repo.
+For `onboard` and the MCP `me` scope, session messages are read from every folder, not only from project repos. Only the messages you typed are read from session logs. Agent replies, tool results, meta entries and injected blocks are dropped. opencode session logs are not read. A symlinked docs or context file, or a file inside a symlinked folder, is never read if it resolves outside the repo.
 
 Every text goes through redaction before it is used. Redaction replaces known key shapes (`sk-`, `sk-ant-`, `ghp_`, `gho_`, `github_pat_`, `AKIA`, `xoxa-`, `xoxb-`, `xoxp-`, private key blocks, and `password`, `secret`, `token` or `api_key` followed by `=` or `:` and a value). It catches those formats only. A line such as `aws_secret_access_key = ...` is not caught, because the name runs past `secret`. Read the source list before you agree to send it.
 
 ### What a model sees
 
-With your agent, the agent's own provider sees what you let it read through the tool. With `[llm]`, a local endpoint (`localhost`, `127.0.0.1`, `::1`) gets every source without a prompt. A remote endpoint first gets a list on stderr: each source with its size, plus `brain:notes` (your non-private notes, read through `search` and `get`). Session logs and `brain:notes` start unticked. You toggle by number and press Enter to send, or `q` to stop with nothing sent. A review run against a remote endpoint needs `brain:notes` ticked and stops before any request otherwise.
+With your agent, the agent's own provider sees what you let it read through the tool. With `[llm]`, a local endpoint (`localhost`, `127.0.0.1`, `::1`) gets every source without a prompt. For a remote endpoint, fbrain shows you a list on stderr first (it is not sent to the endpoint): each source with its size, plus `brain:notes` (your non-private notes, read through `search` and `get`). Session logs and `brain:notes` start unticked. You toggle by number and press Enter to send, or `q` to stop with nothing sent. A review run against a remote endpoint needs `brain:notes` ticked and stops before any request otherwise. With `brain:notes` unticked the model cannot call `search` or `get`, but a `propose` result still returns the paths and titles of notes that may conflict, and those reach a remote model.
 
-The built-in driver stops asking the model for more tool calls after 10 turns that only call tools (it asks you whether to continue), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. Press Ctrl-D or type `/done` during an interview to stop; proposals already made stay in the inbox.
+The built-in driver stops asking the model for more tool calls after 10 turns that only call tools (it asks you whether to continue), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. During an interview, type `/next` to end the current scope and go on to the next one, or `/done`, Ctrl-D or Ctrl-C to end the run; proposals already made stay in the inbox. The caps end the run too. Before an `onboard` run ends, it prints `proposals made: <n>; run fbrain review`, also after an error.
+
+The summaries go to the model in its system prompt on every turn. When they total more than 24,000 characters for a local endpoint or 160,000 for a remote one, the built-in driver first summarises them again in groups that fit one chunk, and repeats until they fit. It prints `about <n>k tokens of context per turn` before each interview.
 
 Chunk summaries are cached in `<cache dir>/onboard` (the OS cache directory, or `FBRAIN_CACHE_DIR`), outside your brain. A rerun summarises only chunks whose text, model or instructions changed.
 
