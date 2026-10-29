@@ -24,6 +24,21 @@ A project matches when the canonicalised working directory starts with one of it
 
 `FBRAIN_MODEL` overrides `model` for one process.
 
+## User config `[llm]`
+
+`fbrain onboard` and `fbrain interview` use a model through the `[llm]` table of the user config file (not `.fbrain.toml`, which is committed; an `[llm]` there is an error).
+
+```toml
+[llm]
+provider = "openai"            # or "anthropic"
+base_url = "http://localhost:11434/v1"   # default: the provider's public API
+model = "llama3.1"
+api_key_env = "OPENAI_API_KEY" # or api_key = "..."
+chunk_tokens = 3000            # optional
+```
+
+A local endpoint (`localhost`, `127.0.0.1`, `[::1]`) needs no key and gets every source without a prompt, with chunks of 3000 tokens unless `chunk_tokens` is set. Any other endpoint needs a key, shows the source list with sizes first, starts with session logs unticked and sends nothing until Enter. If `api_key` is set and other users can read the file, fbrain warns on stderr; run `chmod 600` on it. `fbrain init` and `doctor --fix` keep this table, comments and the file mode.
+
 ## Model
 
 `fbrain init` (unless `--no-model` is passed) and `fbrain doctor --fix` download the model once into
@@ -53,6 +68,7 @@ re-embeds every chunk on the next command.
 | `FBRAIN_MODEL` | Model id, above `.fbrain.toml`. |
 | `FBRAIN_TEST_MODEL_DIR` | A folder holding the default model's files (`tokenizer.json`, `onnx/model_q4.onnx`, `onnx/model_q4.onnx_data`). Replaces Hugging Face as the download source. Tests that need a model read it and fail when it is unset. |
 | `FBRAIN_TEST_CHUNK_TOKENS` | Size of an onboarding chunk in tokens (four characters each), above the built-in 8000. Tests use small values to get several chunks from a small repo. |
+| `FBRAIN_TEST_TREAT_AS_REMOTE=1` | An `[llm]` endpoint on `localhost` counts as remote, so the consent prompt and the key check apply. Tests use it with the local stub provider. |
 | `FBRAIN_TEST_START_WAIT_MS` | How long a client waits for a resident process it started to become ready (default 3000). CI raises it because many tests load the model at once. |
 
 ## Test model

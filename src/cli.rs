@@ -471,6 +471,18 @@ fn open_brain(cli_brain: Option<&str>) -> Result<Brain> {
     Brain::open(&config::resolve_brain(cli_brain, &cwd)?.path)
 }
 
+/// `[llm]` holds a key and the brain's `.fbrain.toml` is committed, so it lives in the user config.
+fn refuse_llm_in_brain(brain: &Brain) -> Result<()> {
+    if brain.config.llm.is_some() {
+        bail!(
+            "[llm] is not allowed in {}, which is committed to git; move it to {}",
+            brain.path.join(".fbrain.toml").display(),
+            config::config_file()?.display()
+        );
+    }
+    Ok(())
+}
+
 pub fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Init {
@@ -830,6 +842,14 @@ pub fn run(cli: Cli) -> Result<()> {
         } => {
             use crate::interview;
             let brain = open_brain(cli.brain.as_deref())?;
+            refuse_llm_in_brain(&brain)?;
+            if answers.is_none() && !print_questions {
+                if let Some(llm) = crate::onboard::llm::Llm::from_config()? {
+                    let n = crate::onboard::driver::onboard(&brain, &repos, &llm)?;
+                    println!("summaries ready: {n}");
+                    return Ok(());
+                }
+            }
             let scans = interview::scan_all(&repos)?;
             let me = interview::questions_me(&scans, &brain);
             let per: Vec<_> = scans
@@ -884,6 +904,19 @@ pub fn run(cli: Cli) -> Result<()> {
         } => {
             use crate::interview;
             let brain = open_brain(cli.brain.as_deref())?;
+            refuse_llm_in_brain(&brain)?;
+            if answers.is_none() && !print_questions && !print_items {
+                if let Some(llm) = crate::onboard::llm::Llm::from_config()? {
+                    let n = crate::onboard::driver::interview(
+                        &brain,
+                        project.as_deref(),
+                        repo.as_deref(),
+                        &llm,
+                    )?;
+                    println!("summaries ready: {n}");
+                    return Ok(());
+                }
+            }
             let today = today.unwrap_or_else(interview::today);
             let read = |f: &PathBuf| {
                 std::fs::read_to_string(f).with_context(|| format!("cannot read {}", f.display()))

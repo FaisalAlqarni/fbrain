@@ -157,7 +157,7 @@ fn git_log(project: &str, repo: &Path) -> Source {
 }
 
 /// Docs, git, then (for a single project) its sessions, then GitHub.
-fn project_sources(project: &str, repo: &Path, sessions: bool) -> Result<Vec<Source>> {
+pub(crate) fn project_sources(project: &str, repo: &Path, sessions: bool) -> Result<Vec<Source>> {
     let repo = repo
         .canonicalize()
         .with_context(|| format!("cannot read repo {}", repo.display()))?;

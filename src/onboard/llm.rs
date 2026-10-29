@@ -1,0 +1,342 @@
+//! `[llm]` config and the two provider clients (OpenAI-compatible and Anthropic).
+
+use super::redact;
+use crate::config;
+use anyhow::{anyhow, bail, Context, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+#[derive(Debug, Deserialize)]
+pub struct LlmConfig {
+    pub provider: String,
+    pub base_url: Option<String>,
+    pub model: String,
+    pub api_key_env: Option<String>,
+    pub api_key: Option<String>,
+    pub chunk_tokens: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Provider {
+    OpenAi,
+    Anthropic,
+}
+
+pub struct Llm {
+    pub base_url: String,
+    pub model: String,
+    pub local: bool,
+    key: Option<String>,
+    kind: Provider,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub args: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub schema: Value,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    User(String),
+    Assistant {
+        text: Option<String>,
+        calls: Vec<ToolCall>,
+    },
+    ToolResult {
+        id: String,
+        content: String,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Reply {
+    pub text: Option<String>,
+    pub calls: Vec<ToolCall>,
+}
+
+fn parse_config() -> Result<Option<LlmConfig>> {
+    let Some(table) = config::llm_table()? else {
+        return Ok(None);
+    };
+    let cfg: LlmConfig = table.try_into().map_err(|e: toml::de::Error| {
+        anyhow!("invalid [llm] in the user config: {}", e.message())
+    })?;
+    Ok(Some(cfg))
+}
+
+fn is_local(base_url: &str) -> bool {
+    if std::env::var("FBRAIN_TEST_TREAT_AS_REMOTE").as_deref() == Ok("1") {
+        return false;
+    }
+    let rest = base_url.split_once("://").map_or(base_url, |(_, r)| r);
+    let auth = rest.split('/').next().unwrap_or("");
+    let auth = auth.rsplit('@').next().unwrap_or("");
+    let host = if auth.starts_with('[') {
+        auth.split_inclusive(']').next().unwrap_or("")
+    } else {
+        auth.split(':').next().unwrap_or("")
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn default_url(kind: Provider) -> &'static str {
+    match kind {
+        Provider::OpenAi => "https://api.openai.com/v1",
+        Provider::Anthropic => "https://api.anthropic.com",
+    }
+}
+
+/// `[llm].chunk_tokens`, else 3000 for a local endpoint (small local models default to a 2k to 8k
+/// context and Ollama drops the overflow silently), else nothing.
+pub fn configured_chunk_tokens() -> Option<usize> {
+    let cfg = parse_config().ok()??;
+    let base = cfg.base_url.unwrap_or_else(|| match cfg.provider.as_str() {
+        "anthropic" => default_url(Provider::Anthropic).into(),
+        _ => default_url(Provider::OpenAi).into(),
+    });
+    cfg.chunk_tokens
+        .filter(|n| *n > 0)
+        .or_else(|| is_local(&base).then_some(3000))
+}
+
+impl Llm {
+    /// `None` when the user config has no `[llm]` table.
+    pub fn from_config() -> Result<Option<Llm>> {
+        let Some(cfg) = parse_config()? else {
+            return Ok(None);
+        };
+        let kind = match cfg.provider.as_str() {
+            "openai" => Provider::OpenAi,
+            "anthropic" => Provider::Anthropic,
+            other => bail!("[llm] provider must be openai or anthropic, not {other}"),
+        };
+        let base_url = cfg
+            .base_url
+            .as_deref()
+            .unwrap_or(default_url(kind))
+            .trim_end_matches('/')
+            .to_string();
+        let local = is_local(&base_url);
+        let path = config::config_file()?;
+        let key = match (&cfg.api_key_env, &cfg.api_key) {
+            (Some(var), _) => match std::env::var(var) {
+                Ok(v) if !v.is_empty() => Some(v),
+                _ => bail!("[llm] api_key_env names {var}, which is not set"),
+            },
+            (None, Some(k)) => {
+                warn_if_readable(&path);
+                Some(k.clone())
+            }
+            (None, None) => None,
+        };
+        if key.is_none() && !local {
+            bail!(
+                "no API key for {base_url}: set api_key_env or api_key in [llm] in {}",
+                path.display()
+            );
+        }
+        Ok(Some(Llm {
+            base_url,
+            model: cfg.model,
+            local,
+            key,
+            kind,
+        }))
+    }
+
+    /// The model label in cache keys.
+    pub fn label(&self) -> String {
+        let p = match self.kind {
+            Provider::OpenAi => "openai",
+            Provider::Anthropic => "anthropic",
+        };
+        format!("{p}:{}", self.model)
+    }
+
+    /// One completion, no streaming. Sends `tools` only when there are some.
+    pub fn complete(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Result<Reply> {
+        let (url, body) = match self.kind {
+            Provider::OpenAi => (
+                format!("{}/chat/completions", self.base_url),
+                self.openai_body(system, msgs, tools),
+            ),
+            Provider::Anthropic => (
+                format!("{}/v1/messages", self.base_url),
+                self.anthropic_body(system, msgs, tools),
+            ),
+        };
+        let agent = ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(300))
+            .build();
+        let mut req = agent.post(&url).set("content-type", "application/json");
+        match (self.kind, &self.key) {
+            (Provider::OpenAi, Some(k)) => req = req.set("authorization", &format!("Bearer {k}")),
+            (Provider::Anthropic, Some(k)) => req = req.set("x-api-key", k),
+            _ => {}
+        }
+        if self.kind == Provider::Anthropic {
+            req = req.set("anthropic-version", "2023-06-01");
+        }
+        let resp = match req.send_string(&body.to_string()) {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                bail!("{} answered {code}: {}", self.base_url, self.scrub(&text));
+            }
+            Err(ureq::Error::Transport(t)) => bail!("cannot reach {}: {t}", self.base_url),
+        };
+        let v: Value = serde_json::from_reader(resp.into_reader())
+            .with_context(|| format!("{} sent a reply that is not JSON", self.base_url))?;
+        Ok(self.parse(&v))
+    }
+
+    /// Error-body text safe to print: secret shapes and this run's own key removed, 300 chars.
+    fn scrub(&self, body: &str) -> String {
+        let mut t = redact(body);
+        if let Some(k) = self.key.as_deref().filter(|k| !k.is_empty()) {
+            t = t.replace(k, "[redacted]");
+        }
+        t.chars().take(300).collect()
+    }
+
+    fn openai_body(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Value {
+        let mut m = vec![json!({"role": "system", "content": system})];
+        for msg in msgs {
+            m.push(match msg {
+                Msg::User(t) => json!({"role": "user", "content": t}),
+                Msg::Assistant { text, calls } => {
+                    let mut v = json!({"role": "assistant", "content": text});
+                    if !calls.is_empty() {
+                        v["tool_calls"] = calls
+                            .iter()
+                            .map(|c| {
+                                json!({"id": c.id, "type": "function",
+                                "function": {"name": c.name, "arguments": c.args.to_string()}})
+                            })
+                            .collect();
+                    }
+                    v
+                }
+                Msg::ToolResult { id, content } => {
+                    json!({"role": "tool", "tool_call_id": id, "content": content})
+                }
+            });
+        }
+        let mut body = json!({"model": self.model, "messages": m});
+        if !tools.is_empty() {
+            body["tools"] = tools
+                .iter()
+                .map(|t| {
+                    json!({"type": "function", "function":
+                    {"name": t.name, "description": t.description, "parameters": t.schema}})
+                })
+                .collect();
+        }
+        body
+    }
+
+    fn anthropic_body(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Value {
+        let m: Vec<Value> = msgs
+            .iter()
+            .map(|msg| match msg {
+                Msg::User(t) => json!({"role": "user", "content": t}),
+                Msg::Assistant { text, calls } => {
+                    let mut c = Vec::new();
+                    if let Some(t) = text {
+                        c.push(json!({"type": "text", "text": t}));
+                    }
+                    for k in calls {
+                        c.push(json!({"type": "tool_use", "id": k.id, "name": k.name, "input": k.args}));
+                    }
+                    json!({"role": "assistant", "content": c})
+                }
+                Msg::ToolResult { id, content } => json!({"role": "user", "content":
+                    [{"type": "tool_result", "tool_use_id": id, "content": content}]}),
+            })
+            .collect();
+        let mut body =
+            json!({"model": self.model, "max_tokens": 4096, "system": system, "messages": m});
+        if !tools.is_empty() {
+            body["tools"] = tools
+                .iter()
+                .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.schema}))
+                .collect();
+        }
+        body
+    }
+
+    /// Text only; tool calls are read by the interview loop's task.
+    fn parse(&self, v: &Value) -> Reply {
+        let text = match self.kind {
+            Provider::OpenAi => v["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::to_string),
+            Provider::Anthropic => {
+                let t: String = v["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|b| b["type"] == "text")
+                    .filter_map(|b| b["text"].as_str())
+                    .collect();
+                (!t.is_empty()).then_some(t)
+            }
+        };
+        Reply {
+            text,
+            calls: Vec::new(),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn warn_if_readable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(m) = std::fs::metadata(path) {
+        if m.permissions().mode() & 0o077 != 0 {
+            let p = path.display();
+            eprintln!(
+                "warning: {p} holds an API key and other users can read it; run chmod 600 {p}"
+            );
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_readable(_path: &std::path::Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_loopback_hosts_are_local() {
+        for u in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080/x",
+            "http://user@localhost",
+        ] {
+            assert!(is_local(u), "{u}");
+        }
+        for u in [
+            "https://api.openai.com/v1",
+            "http://localhost.evil.com",
+            "http://127.0.0.1.evil.com/",
+            "http://evil.com/localhost",
+            "http://localhost@evil.com",
+        ] {
+            assert!(!is_local(u), "{u}");
+        }
+    }
+}

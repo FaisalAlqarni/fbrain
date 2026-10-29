@@ -19,12 +19,14 @@ const PAGE_CHARS: usize = 80_000;
 /// Chunk size when nothing overrides it.
 const DEFAULT_CHUNK_TOKENS: usize = 8000;
 
-/// `FBRAIN_TEST_CHUNK_TOKENS` when set and above zero, else 8000.
+/// `FBRAIN_TEST_CHUNK_TOKENS` when set and above zero, then `[llm]` (its `chunk_tokens`, or 3000
+/// for a local endpoint), else 8000.
 pub fn chunk_tokens() -> usize {
     std::env::var("FBRAIN_TEST_CHUNK_TOKENS")
         .ok()
         .and_then(|v| v.parse().ok())
         .filter(|n| *n > 0)
+        .or_else(super::llm::configured_chunk_tokens)
         .unwrap_or(DEFAULT_CHUNK_TOKENS)
 }
 

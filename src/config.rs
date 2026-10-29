@@ -279,7 +279,8 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn config_file() -> Result<PathBuf> {
+/// The user config file.
+pub fn config_file() -> Result<PathBuf> {
     Ok(user_config_dir()?.join("config.toml"))
 }
 
@@ -295,11 +296,31 @@ impl UserConfig {
     }
 
     /// Writes through a temp file and a rename so a crash never leaves a half-written config.
+    /// Only the keys this struct owns are replaced; other tables (`[llm]`), comments and the
+    /// file mode stay as they are.
     pub fn save(&self) -> Result<()> {
+        const OWNED: [&str; 4] = ["default", "serve_idle_minutes", "brain", "map"];
         let file = config_file()?;
         std::fs::create_dir_all(user_config_dir()?)?;
+        let old = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+        };
+        let mut doc: toml_edit::DocumentMut = old
+            .parse()
+            .with_context(|| format!("invalid user config {}", file.display()))?;
+        let fresh: toml_edit::DocumentMut = toml::to_string_pretty(self)?.parse()?;
+        for key in OWNED {
+            match fresh.get(key) {
+                Some(item) => doc[key] = item.clone(),
+                None => {
+                    doc.remove(key);
+                }
+            }
+        }
         let tmp = file.with_extension("toml.tmp");
-        std::fs::write(&tmp, toml::to_string_pretty(self)?)?;
+        write_like(&tmp, doc.to_string().as_bytes(), &file)?;
         std::fs::rename(&tmp, &file).with_context(|| format!("cannot write {}", file.display()))
     }
 
@@ -345,6 +366,43 @@ impl UserConfig {
                 BrainRef { name, path }
             }
         }
+    }
+}
+
+/// Writes `bytes` to `path` with the permissions `like` has, if it exists. On Unix the file is
+/// created with that mode so a key never sits in a wider file, even briefly.
+fn write_like(path: &Path, bytes: &[u8], like: &Path) -> Result<()> {
+    use std::io::Write;
+    let mode = std::fs::metadata(like).map(|m| m.permissions()).ok();
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if let Some(m) = &mode {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        opts.mode(m.mode());
+    }
+    let mut f = opts.open(path)?;
+    if let Some(m) = mode {
+        f.set_permissions(m)?;
+    }
+    f.write_all(bytes)?;
+    Ok(())
+}
+
+/// The `[llm]` table of the user config, and nothing else from that file.
+pub fn llm_table() -> Result<Option<toml::Table>> {
+    let file = config_file()?;
+    let text = match std::fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("cannot read {}", file.display())),
+    };
+    let mut all: toml::Table =
+        toml::from_str(&text).with_context(|| format!("invalid user config {}", file.display()))?;
+    match all.remove("llm") {
+        None => Ok(None),
+        Some(toml::Value::Table(t)) => Ok(Some(t)),
+        Some(_) => bail!("[llm] in {} must be a table", file.display()),
     }
 }
 

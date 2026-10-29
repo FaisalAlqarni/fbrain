@@ -142,6 +142,7 @@ impl Sandbox {
             "FBRAIN_TEST_SERVE_FAIL",
             "FBRAIN_TEST_FAKE_VERSION",
             "FBRAIN_TEST_CHUNK_TOKENS",
+            "FBRAIN_TEST_TREAT_AS_REMOTE",
         ] {
             cmd.env_remove(var);
         }
@@ -545,5 +546,93 @@ impl Mcp {
             Some(v) if !v.is_null() => v.clone(),
             _ => serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap(),
         }
+    }
+}
+
+/// One request the stub provider received.
+#[derive(Debug, Clone)]
+pub struct StubRequest {
+    pub path: String,
+    /// Header names lower-cased.
+    pub headers: Vec<(String, String)>,
+    pub body: Value,
+}
+
+impl StubRequest {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// A local HTTP server that answers each POST with the next scripted `(status, body)`.
+pub struct StubProvider {
+    port: u16,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<StubRequest>>>,
+}
+
+impl StubProvider {
+    pub fn start(replies: Vec<(u16, String)>) -> StubProvider {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let mut replies = replies.into_iter();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buf = Vec::new();
+                let mut byte = [0u8; 1];
+                while !buf.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    buf.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&buf).to_string();
+                let mut lines = head.lines();
+                let path = lines
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("")
+                    .to_string();
+                let headers: Vec<(String, String)> = lines
+                    .filter_map(|l| l.split_once(':'))
+                    .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+                    .collect();
+                let len: usize = headers
+                    .iter()
+                    .find(|(k, _)| k == "content-length")
+                    .and_then(|(_, v)| v.parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0u8; len];
+                let _ = stream.read_exact(&mut body);
+                log.lock().unwrap().push(StubRequest {
+                    path,
+                    headers,
+                    body: serde_json::from_slice(&body).unwrap_or(Value::Null),
+                });
+                let (status, text) = replies
+                    .next()
+                    .unwrap_or((500, r#"{"error":"no more replies"}"#.to_string()));
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        });
+        StubProvider { port, seen }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    pub fn requests(&self) -> Vec<StubRequest> {
+        self.seen.lock().unwrap().clone()
     }
 }

@@ -1,0 +1,180 @@
+//! The built-in driver: terminal consent and the map step.
+
+use super::llm::{Llm, Msg};
+use super::{chunk_tokens, chunks, collect, Cache, Chunk, Scope, Source, SourceKind, SUMMARISE};
+use crate::brain::Brain;
+use crate::interview;
+use anyhow::{anyhow, bail, Result};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::PathBuf;
+
+/// Owner input for the whole run: one line editor, so history works across answers, when stdin
+/// is a terminal; plain lines otherwise.
+pub struct Input {
+    editor: Option<rustyline::DefaultEditor>,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Input {
+    pub fn new() -> Input {
+        let editor = std::io::stdin()
+            .is_terminal()
+            .then(|| rustyline::DefaultEditor::new().ok())
+            .flatten();
+        Input { editor }
+    }
+
+    /// `None` on end of input and on Ctrl-C.
+    pub fn line(&mut self, prompt: &str) -> Option<String> {
+        if let Some(ed) = &mut self.editor {
+            let l = ed.readline(prompt).ok()?;
+            let _ = ed.add_history_entry(l.as_str());
+            return Some(l);
+        }
+        eprint!("{prompt} ");
+        let _ = std::io::stderr().flush();
+        let mut l = String::new();
+        match std::io::stdin().lock().read_line(&mut l) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(l.trim_end_matches(['\n', '\r']).to_string()),
+        }
+    }
+}
+
+fn kb(bytes: usize) -> usize {
+    bytes.div_ceil(1024).max(1)
+}
+
+/// The ids the owner allows. A local endpoint gets every source without a prompt; a remote one
+/// gets the list, with session logs unticked, and nothing is sent until the owner presses Enter.
+pub fn consent(
+    sources: &[Source],
+    llm: &Llm,
+    input: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<Vec<String>> {
+    if llm.local {
+        return Ok(sources.iter().map(|s| s.id.clone()).collect());
+    }
+    let mut on: Vec<bool> = sources
+        .iter()
+        .map(|s| s.kind != SourceKind::Sessions)
+        .collect();
+    loop {
+        eprintln!(
+            "fbrain will send these to {} ({}):",
+            llm.base_url, llm.model
+        );
+        for (i, s) in sources.iter().enumerate() {
+            let mark = if on[i] { 'x' } else { ' ' };
+            eprintln!(
+                "  {}. [{mark}] {}  {} ({} KB)",
+                i + 1,
+                s.id,
+                s.label,
+                kb(s.bytes())
+            );
+        }
+        let answer = input("Type a number to toggle it, Enter to send, q to stop:")
+            .map(|l| l.trim().to_string());
+        match answer.as_deref() {
+            None | Some("q") => bail!("stopped; nothing was sent"),
+            Some("") => break,
+            Some(n) => match n.parse::<usize>() {
+                Ok(i) if (1..=sources.len()).contains(&i) => on[i - 1] = !on[i - 1],
+                _ => eprintln!("{n} is not a number in the list"),
+            },
+        }
+    }
+    Ok(sources
+        .iter()
+        .zip(on)
+        .filter(|(_, on)| *on)
+        .map(|(s, _)| s.id.clone())
+        .collect())
+}
+
+/// One plain completion per chunk without a cached summary. Returns `(source, n, summary)` for
+/// every chunk, in order.
+pub fn map_step(
+    llm: &Llm,
+    chunks: &[Chunk],
+    cache: &Cache,
+) -> Result<Vec<(String, usize, String)>> {
+    let label = llm.label();
+    let mut out = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        let key = Cache::key(c, &label);
+        let summary = match cache.get(&key) {
+            Some(s) => s,
+            None => {
+                eprintln!("summarising {}/{} {}", i + 1, chunks.len(), c.source);
+                let reply = llm.complete(SUMMARISE, &[Msg::User(c.text.clone())], &[])?;
+                let s = reply
+                    .text
+                    .filter(|t| !t.trim().is_empty())
+                    .ok_or_else(|| anyhow!("{} sent no text for {}", llm.base_url, c.source))?;
+                cache.put(&key, c, &s)?;
+                s
+            }
+        };
+        out.push((c.source.clone(), c.n, summary));
+    }
+    Ok(out)
+}
+
+/// Collect, consent, chunk and map for one scope. `repos` are extra repos for `Me`.
+pub fn run_scope(
+    brain: &Brain,
+    scope: &Scope,
+    repo: Option<&std::path::Path>,
+    repos: &[PathBuf],
+    llm: &Llm,
+    input: &mut Input,
+    cache: &Cache,
+) -> Result<Vec<(String, usize, String)>> {
+    let mut sources = collect(brain, scope, repo)?;
+    if *scope == Scope::Me && !repos.is_empty() {
+        for scan in interview::scan_all(repos)? {
+            for s in super::sources::project_sources(&scan.name, &scan.repo, false)? {
+                if !sources.iter().any(|o| o.id == s.id) {
+                    sources.push(s);
+                }
+            }
+        }
+    }
+    let ids = consent(&sources, llm, &mut |p| input.line(p))?;
+    sources.retain(|s| ids.contains(&s.id));
+    map_step(llm, &chunks(&sources, chunk_tokens()), cache)
+}
+
+/// `onboard`: `Me`, then `Project` for each repo. Returns the summaries made ready.
+pub fn onboard(brain: &Brain, repos: &[PathBuf], llm: &Llm) -> Result<usize> {
+    let scans = interview::scan_all(repos)?;
+    let (mut input, cache) = (Input::new(), Cache::open()?);
+    let mut n = run_scope(brain, &Scope::Me, None, repos, llm, &mut input, &cache)?.len();
+    for s in &scans {
+        let scope = Scope::Project(s.name.clone());
+        n += run_scope(brain, &scope, Some(&s.repo), &[], llm, &mut input, &cache)?.len();
+    }
+    Ok(n)
+}
+
+/// `interview <project> [--repo]` or `interview --review`.
+pub fn interview(
+    brain: &Brain,
+    project: Option<&str>,
+    repo: Option<&std::path::Path>,
+    llm: &Llm,
+) -> Result<usize> {
+    let scope = match project {
+        Some(p) => Scope::Project(p.to_string()),
+        None => Scope::Review,
+    };
+    let (mut input, cache) = (Input::new(), Cache::open()?);
+    Ok(run_scope(brain, &scope, repo, &[], llm, &mut input, &cache)?.len())
+}
