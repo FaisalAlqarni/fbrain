@@ -231,19 +231,19 @@ pub enum Command {
         #[arg(long = "by")]
         by: Option<String>,
     },
-    /// Scan repos, ask what the scan could not answer, and write ME.md and one BRIEF.md per repo as proposals
+    /// Onboard: write ME.md and one BRIEF.md per repo as proposals, with your agent's help or a model from [llm]; --answers FILE needs no model
     Onboard {
         /// A repo to scan (repeatable)
         #[arg(long = "repo", value_name = "PATH")]
         repos: Vec<PathBuf>,
-        /// Answers as TOML (ME answers at the top, `[projects.<name>]` tables per repo); without it, ask in the terminal
+        /// Answers as TOML (ME answers at the top, `[projects.<name>]` tables per repo); without it, a model from [llm] asks you
         #[arg(long, value_name = "FILE")]
         answers: Option<PathBuf>,
         /// Print the scan and the questions that are still open, then stop (use with --json)
         #[arg(long)]
         print_questions: bool,
     },
-    /// Interview about one project, or with --review about what has gone stale; answers become proposals
+    /// Interview about one project, or with --review about what has gone stale, using a model from [llm]; answers become proposals. --answers FILE needs no model
     #[command(group(clap::ArgGroup::new("mode").required(true).args(["project", "review"])))]
     Interview {
         /// The project to interview; a missing brief is proposed, an existing one gets its empty sections filled
@@ -254,7 +254,7 @@ pub enum Command {
         /// The project's repo, scanned for prefills and mapped to the project (default: the mapped repo)
         #[arg(long, value_name = "PATH")]
         repo: Option<PathBuf>,
-        /// Answers as TOML: `[projects.<name>]` with the question ids; with --review, `"<item id>" = "<action>"` (keep, stale, update TEXT, supersede TEXT, answer TEXT); without it, ask in the terminal
+        /// Answers as TOML: `[projects.<name>]` with the question ids; with --review, `"<item id>" = "<action>"` (keep, stale, update TEXT, supersede TEXT, answer TEXT); without it, a model from [llm] asks you
         #[arg(long, value_name = "FILE")]
         answers: Option<PathBuf>,
         /// Print the open questions, then stop (use with --json)
@@ -472,6 +472,14 @@ fn open_brain(cli_brain: Option<&str>) -> Result<Brain> {
 }
 
 /// `[llm]` holds a key and the brain's `.fbrain.toml` is committed, so it lives in the user config.
+/// What `cmd` prints when there is no `[llm]` table and no `--answers`.
+fn no_model_message(cmd: &str) -> Result<String> {
+    Ok(format!(
+        "{cmd} needs a model. Either:\n  - start it from your agent: in Claude Code run /mcp__fbrain__onboard, or ask your agent to call the fbrain onboard tool\n  - or add an [llm] table to {} (see docs/config.md)\n--answers FILE still works without a model.",
+        crate::config::config_file()?.display()
+    ))
+}
+
 fn refuse_llm_in_brain(brain: &Brain) -> Result<()> {
     if brain.config.llm.is_some() {
         bail!(
@@ -850,6 +858,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     println!("proposals made: {n}; run fbrain review");
                     return Ok(());
                 }
+                bail!(no_model_message("fbrain onboard")?);
             }
             let scans = interview::scan_all(&repos)?;
             let me = interview::questions_me(&scans, &brain);
@@ -882,7 +891,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     &std::fs::read_to_string(&f)
                         .with_context(|| format!("cannot read {}", f.display()))?,
                 )?,
-                None => interview::collect(&me, &per, &mut std::io::stdin().lock())?,
+                None => unreachable!("no --answers returns above"),
             };
             let made = interview::onboard_scans(&brain, &scans, &answers)?;
             if cli.json {
@@ -918,6 +927,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     println!("proposals made: {n}; run fbrain review");
                     return Ok(());
                 }
+                bail!(no_model_message("fbrain interview")?);
             }
             let today = today.unwrap_or_else(interview::today);
             let read = |f: &PathBuf| {
@@ -937,7 +947,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
                 let given = match answers {
                     Some(f) => interview::review_answers_from_toml(&read(&f)?)?,
-                    None => interview::collect_review(&items, &mut std::io::stdin().lock())?,
+                    None => unreachable!("no --answers returns above"),
                 };
                 interview::review_proposals(&brain, &items, &given, &today)?
             } else {
@@ -958,11 +968,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
                 let given = match answers {
                     Some(f) => interview::Answers::from_toml(&read(&f)?)?,
-                    None => interview::collect(
-                        &[],
-                        &[(project.clone(), qs)],
-                        &mut std::io::stdin().lock(),
-                    )?,
+                    None => unreachable!("no --answers returns above"),
                 };
                 interview::interview_project(&brain, &project, repo.as_deref(), &given, &today)?
             };

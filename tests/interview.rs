@@ -430,3 +430,18 @@ fn two_answers_on_one_note_make_one_proposal_that_applies_both() {
         "{n}"
     );
 }
+
+#[test]
+fn interview_without_a_model_says_how_to_start() {
+    let sb = Sandbox::new();
+    let b = new_brain(&sb);
+    interview(&sb, &b)
+        .arg("shop")
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(format!(
+            "fbrain interview needs a model. Either:\n  - start it from your agent: in Claude Code run /mcp__fbrain__onboard, or ask your agent to call the fbrain onboard tool\n  - or add an [llm] table to {} (see docs/config.md)\n--answers FILE still works without a model.\n",
+            sb.root.join("config").join("config.toml").display()
+        ));
+}

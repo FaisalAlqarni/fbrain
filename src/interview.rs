@@ -7,7 +7,7 @@ use crate::proposals::{self, Op, Proposal, ProposalInput};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{BufRead, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -322,24 +322,6 @@ fn stack_of(scans: &[Scan]) -> Option<String> {
     (!names.is_empty()).then(|| names.join(", "))
 }
 
-/// The first prose paragraph of a README: no headings, badges, tables, code or HTML.
-fn first_paragraph(readme: &str) -> Option<String> {
-    readme
-        .replace("\r\n", "\n")
-        .split("\n\n")
-        .map(str::trim)
-        .find(|p| !p.is_empty() && !p.starts_with(['#', '[', '!', '<', '|', '`', '-', '=', '>']))
-        .map(|p| {
-            p.lines()
-                .map(str::trim)
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(300)
-                .collect()
-        })
-}
-
 /// The `## <heading>` sections of a note body, with the text before the first one as the head.
 fn sections(body: &str) -> (String, Vec<(String, String)>) {
     let mut head = String::new();
@@ -412,7 +394,6 @@ pub fn questions_project(scan: &Scan) -> Vec<Question> {
         .into_iter()
         .map(|mut q| {
             q.prefill = match q.id.as_str() {
-                "what" => scan.readme_excerpt.as_deref().and_then(first_paragraph),
                 "modules" => Some(
                     scan.top_dirs
                         .iter()
@@ -431,43 +412,6 @@ pub fn questions_project(scan: &Scan) -> Vec<Question> {
             q
         })
         .collect()
-}
-
-/// Asks every question in the terminal: the prompt goes to stderr with the prefill as the
-/// default, and an empty line (or the end of input) accepts it.
-pub fn collect(
-    me: &[Question],
-    projects: &[(String, Vec<Question>)],
-    input: &mut dyn BufRead,
-) -> Result<Answers> {
-    let mut answers = Answers::default();
-    let mut ask = |q: &Question| -> Result<Option<String>> {
-        match &q.prefill {
-            Some(p) => eprint!("{} [{p}]: ", q.text),
-            None => eprint!("{}: ", q.text),
-        }
-        let mut line = String::new();
-        input.read_line(&mut line)?;
-        let line = line.trim().to_string();
-        Ok((!line.is_empty()).then_some(line))
-    };
-    for q in me {
-        if let Some(a) = ask(q)? {
-            answers.me.insert(q.id.clone(), a);
-        }
-    }
-    for (name, qs) in projects {
-        for q in qs {
-            if let Some(a) = ask(q)? {
-                answers
-                    .projects
-                    .entry(name.clone())
-                    .or_default()
-                    .insert(q.id.clone(), a);
-            }
-        }
-    }
-    Ok(answers)
 }
 
 /// The answer to `q`, else its prefill marked as taken from the scan; the flag says which.
@@ -1013,33 +957,6 @@ pub fn review_items(brain: &Brain, today: &str) -> Result<Vec<ReviewItem>> {
     if let Some(me) = notes.iter().find(|n| n.rel_path == "ME.md") {
         if let Some((_, goals)) = sections(&me.body).1.into_iter().find(|(h, _)| h == "Goals") {
             out.push(item(ReviewKind::Goal, "ME.md", None, goals));
-        }
-    }
-    Ok(out)
-}
-
-/// Asks about every item in the terminal; an empty line keeps it.
-pub fn collect_review(
-    items: &[ReviewItem],
-    input: &mut dyn BufRead,
-) -> Result<BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
-    for it in items {
-        eprint!(
-            "{:?} {}: {}\n  keep | stale | update <text> | supersede <text>{} [keep]: ",
-            it.kind,
-            it.rel_path,
-            it.detail,
-            if it.kind == ReviewKind::OpenQuestion {
-                " | answer <text>"
-            } else {
-                ""
-            }
-        );
-        let mut line = String::new();
-        input.read_line(&mut line)?;
-        if !line.trim().is_empty() {
-            out.insert(it.id.clone(), line.trim().to_string());
         }
     }
     Ok(out)

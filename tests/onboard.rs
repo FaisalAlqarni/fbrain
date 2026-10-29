@@ -171,10 +171,7 @@ fn print_questions_json_carries_the_scan_and_a_prefill() {
         .iter()
         .find(|q| q["id"] == "what")
         .unwrap();
-    assert_eq!(
-        what["prefill"],
-        "Shop sells handmade candles to cafes. It also runs the invoices."
-    );
+    assert!(what["prefill"].is_null(), "{what}");
     assert_eq!(
         ids(&v["me"]),
         [
@@ -325,58 +322,40 @@ fn review_refuses_a_map_repo_that_is_not_an_existing_absolute_directory() {
     assert!(!b.join("projects/x/BRIEF.md").exists());
 }
 
+fn no_model_message(sb: &Sandbox, cmd: &str) -> String {
+    format!(
+        "{cmd} needs a model. Either:\n  - start it from your agent: in Claude Code run /mcp__fbrain__onboard, or ask your agent to call the fbrain onboard tool\n  - or add an [llm] table to {} (see docs/config.md)\n--answers FILE still works without a model.\n",
+        sb.root.join("config").join("config.toml").display()
+    )
+}
+
 #[test]
-fn piped_answers_give_the_same_proposals_as_an_answers_file() {
+fn onboard_without_a_model_says_how_to_start() {
     let sb = Sandbox::new();
-    let a = ruby_repo(&sb, "shop");
-    let (b1, b2) = (brain_at(&sb, STUB, "brain1"), brain_at(&sb, STUB, "brain2"));
-    let mut file = String::new();
-    let mut lines = String::new();
-    for (k, v) in [
-        ("role", "Founder"),
-        ("products", "Shop"),
-        ("stack", "Ruby"),
-        ("machines", "WSL"),
-        ("work_rules", "Tests"),
-        ("goals", "Ship"),
-        ("anti_goals", "Cloud"),
-        ("chat_language", "English"),
-    ] {
-        file += &format!("{k} = \"{v}\"\n");
-        lines += &format!("{v}\n");
-    }
-    file += "\n[projects.shop]\n";
-    for (k, v) in [
-        ("what", "A thing"),
-        ("customers", "Cafes"),
-        ("modules", "app"),
-        ("stack", "Ruby"),
-        ("environments", "Heroku"),
-        ("status", "Live"),
-        ("goals", "Grow"),
-        ("risks", "None"),
-        ("related_repos", "none"),
-    ] {
-        file += &format!("{k} = \"{v}\"\n");
-        lines += &format!("{v}\n");
-    }
-    let f = sb.root.join("a.toml");
-    fs::write(&f, file).unwrap();
-    onboard(&sb, &b1)
-        .arg("--repo")
-        .arg(&a)
-        .arg("--answers")
-        .arg(&f)
+    let b = brain(&sb, STUB);
+    onboard(&sb, &b)
+        .write_stdin("")
         .assert()
-        .success();
-    onboard(&sb, &b2)
-        .arg("--repo")
-        .arg(&a)
-        .write_stdin(lines)
-        .assert()
-        .success();
-    assert_eq!(inbox(&b1), inbox(&b2));
-    assert_eq!(inbox(&b1).len(), 2);
+        .code(1)
+        .stderr(no_model_message(&sb, "fbrain onboard"));
+}
+
+#[test]
+fn the_readme_is_no_longer_a_prefill() {
+    let sb = Sandbox::new();
+    let b = brain(&sb, STUB);
+    let r = sb.root.join("shop");
+    fs::create_dir_all(&r).unwrap();
+    git(&r, &["init", "-q"]);
+    write(
+        &r,
+        "README.md",
+        "# Shop\n\nThis project was bootstrapped with create-app.\n",
+    );
+    commit_all(&r, "one");
+    run_answers(&sb, &b, &[&r], "[projects.shop]\nstack = \"Ruby\"\n").success();
+    let (_, t) = proposal_with(&b, "target: projects/shop/BRIEF.md");
+    assert!(!t.contains("bootstrapped"), "{t}");
 }
 
 // ---- fix round 1 ----
@@ -500,15 +479,18 @@ fn text_taken_from_the_scan_is_marked_unreviewed() {
     .success();
     let (_, t) = proposal_with(&b, "target: projects/shop/BRIEF.md");
     let label = "(from scan, unreviewed)";
+    let status = t
+        .split("## Status\n\n")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
     assert!(
-        t.contains(&format!(
-            "Shop sells handmade candles to cafes. It also runs the invoices. {label}"
-        )),
+        status.starts_with("5 commits, last on ") && status.ends_with(label),
         "{t}"
     );
     assert!(t.contains("## Stack\n\nRuby on Rails\n"), "{t}");
-    let desc = t.lines().find(|l| l.starts_with("description:")).unwrap();
-    assert!(desc.contains(label), "{desc}");
     let (_, me) = proposal_with(&b, "target: ME.md");
     assert!(me.contains(&format!("Ruby {label}")), "{me}");
 }

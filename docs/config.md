@@ -39,6 +39,8 @@ chunk_tokens = 3000            # optional
 
 A local endpoint (`localhost`, `127.0.0.1`, `[::1]`) needs no key and gets every source without a prompt, with chunks of 3000 tokens unless `chunk_tokens` is set. Any other endpoint needs a key, shows the source list with sizes first, starts with session logs unticked and sends nothing until Enter. If `api_key` is set and other users can read the file, fbrain warns on stderr; run `chmod 600` on it. `fbrain init` and `doctor --fix` keep this table, comments and the file mode.
 
+Onboarding caches chunk summaries in `<cache dir>/onboard`, one file per chunk, outside the brain. The built-in driver stops after 10 tool-only turns (it asks you), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. A run against a remote endpoint that includes `brain:notes` sends your non-private notes through `search` and `get`; a remote review needs it.
+
 ## Model
 
 `fbrain init` (unless `--no-model` is passed) and `fbrain doctor --fix` download the model once into
@@ -66,6 +68,9 @@ re-embeds every chunk on the next command.
 |---|---|
 | `FBRAIN_OFFLINE=1` | Every download attempt fails with `offline: network disabled (FBRAIN_OFFLINE=1)`. Tests and CI use it to prove no network use. |
 | `FBRAIN_MODEL` | Model id, above `.fbrain.toml`. |
+| `FBRAIN_CACHE_DIR` | The cache folder (default: the OS cache dir plus `fbrain`). Holds the index, the model and `onboard/`. |
+| `CLAUDE_CONFIG_DIR` | Where onboarding looks for Claude Code session logs: `$CLAUDE_CONFIG_DIR/projects`. Default `~/.claude/projects`. |
+| `CODEX_HOME` | Where onboarding looks for Codex session logs: `$CODEX_HOME/sessions`. Default `~/.codex/sessions`. |
 | `FBRAIN_TEST_MODEL_DIR` | A folder holding the default model's files (`tokenizer.json`, `onnx/model_q4.onnx`, `onnx/model_q4.onnx_data`). Replaces Hugging Face as the download source. Tests that need a model read it and fail when it is unset. |
 | `FBRAIN_TEST_CHUNK_TOKENS` | Size of an onboarding chunk in tokens (four characters each), above the built-in 8000. Tests use small values to get several chunks from a small repo. |
 | `FBRAIN_TEST_TREAT_AS_REMOTE=1` | An `[llm]` endpoint on `localhost` counts as remote, so the consent prompt and the key check apply. Tests use it with the local stub provider. |

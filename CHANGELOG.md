@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Onboarding and review run from your agent: the MCP tools `onboard`, `onboard_summary` and `onboard_page`, and the prompts `/mcp__fbrain__onboard` and `/mcp__fbrain__review` in Claude Code. Sources are repo docs, git history, GitHub pull requests and issues (through `gh`), and your typed Claude Code and Codex session messages, redacted for known key formats and listed before use.
+- New `[llm]` table in the user config (`provider` `openai` or `anthropic`, `base_url`, `model`, `api_key_env` or `api_key`, `chunk_tokens`). With it, `fbrain onboard` and `fbrain interview` run the same flow in the terminal. A remote endpoint shows a consent list first.
+- The interactive question form is gone. Without `[llm]` and without `--answers`, `fbrain onboard` and `fbrain interview` say how to start and exit 1. `--answers` and `--print-questions` work as before, except the README is no longer used to prefill "What it is".
+- Run `fbrain install <harness>` again so the installed rules stop suggesting `fbrain interview <project>`. opencode embeds the rules when it installs.
+
 ## 0.1.1 (2026-10-24)
 
 Fixes for macOS and Windows.

@@ -2,7 +2,7 @@
 
 fbrain keeps a second brain as plain markdown notes in a git repo, searches it (keywords plus a local embedding model), and gives coding agents the relevant notes at session start. Agents can read the brain and propose changes. Only you approve them.
 
-It runs on your machine. After a one-time model download it uses no network, no cloud service and no LLM. It does not search code; use a code search tool for that.
+It runs on your machine. Search, serve and the hooks use no model and no network after the one-time embedding model download. Onboarding and interviews use your agent, or a provider you configure in `[llm]`, and show what they will send to a remote endpoint first. fbrain does not search code; use a code search tool for that.
 
 ## Install
 
@@ -70,13 +70,66 @@ fbrain init --adopt ~/vault
 fbrain init --adopt ~/vault --include notes --include projects   # only walk these folders
 ```
 
-To fill in your profile and project briefs from your repos:
+## Onboarding
+
+Onboarding reads your repos and your own session messages, then drafts `ME.md`, one `BRIEF.md` per project, `me/Patterns.md`, decision notes and work-log notes as proposals in `inbox/`. Nothing is written to your notes until you approve it with `fbrain review`. There are two ways to start it.
+
+**From your agent.** Register the MCP server (`fbrain install claude-code --mcp`; `codex` and the opencode targets take `--mcp` too). In Claude Code, run `/mcp__fbrain__onboard` for a first pass, or `/mcp__fbrain__review` to revisit stale notes and open questions. In Codex and opencode, ask the agent to call the fbrain `onboard` tool. The agent lists what it can read and asks you which sources to use. It then summarises them chunk by chunk with `onboard_summary`, interviews you about gaps and contradictions, and files each draft through `propose`.
+
+**From the terminal.** Add an `[llm]` table to your user config (below), then run:
 
 ```sh
 fbrain onboard --repo ~/code/app1 --repo ~/code/app2
+fbrain interview app1
+fbrain interview --review
 ```
 
-`onboard` scans the repos (git log, README, docs), asks only what the scan could not answer, and writes `ME.md` and one `BRIEF.md` per repo as proposals in `inbox/`. Review them as described below. `fbrain interview <project>` runs a fixed question set for one project, and `fbrain interview --review` walks stale notes and open questions.
+`onboard` covers you and the repos you name. `interview <project>` covers one project, using the repo already mapped to it or `--repo PATH`. `interview --review` covers stale notes, expired facts, changed sources, old status notes, open questions and goals. Without an `[llm]` table and without `--answers`, these commands print how to start from an agent or how to configure a provider, and exit 1.
+
+`--answers FILE` still works without any model: it reads answers from a TOML file and makes the same proposals. `--print-questions` (and `--print-items` with `--review`) show what is open. Run them with `--json` to see the scan.
+
+### What is collected
+
+For each project, from its mapped repo:
+
+- the README, the markdown files under `docs/`, and `CONTEXT.md`, `CLAUDE.md` and `AGENTS.md`;
+- the git log: subject, body, date and the files each commit touched, without diffs;
+- pull requests and issues, if the `gh` CLI is installed and logged in (capped at 1000 of each);
+- your session messages from Claude Code (`$CLAUDE_CONFIG_DIR/projects`, default `~/.claude/projects`) and Codex (`$CODEX_HOME/sessions`, default `~/.codex/sessions`) whose working directory is the repo or one of its git worktrees.
+
+Only the messages you typed are read from session logs. Agent replies, tool results, meta entries and injected blocks are dropped. opencode session logs are not read. A symlinked docs or context file, or a file inside a symlinked folder, is never read if it resolves outside the repo.
+
+Every text goes through redaction before it is used. Redaction replaces known key shapes (`sk-`, `sk-ant-`, `ghp_`, `gho_`, `github_pat_`, `AKIA`, `xoxa-`, `xoxb-`, `xoxp-`, private key blocks, and `password`, `secret`, `token` or `api_key` followed by `=` or `:` and a value). It catches those formats only. A line such as `aws_secret_access_key = ...` is not caught, because the name runs past `secret`. Read the source list before you agree to send it.
+
+### What a model sees
+
+With your agent, the agent's own provider sees what you let it read through the tool. With `[llm]`, a local endpoint (`localhost`, `127.0.0.1`, `::1`) gets every source without a prompt. A remote endpoint first gets a list on stderr: each source with its size, plus `brain:notes` (your non-private notes, read through `search` and `get`). Session logs and `brain:notes` start unticked. You toggle by number and press Enter to send, or `q` to stop with nothing sent. A review run against a remote endpoint needs `brain:notes` ticked and stops before any request otherwise.
+
+The built-in driver stops asking the model for more tool calls after 10 turns that only call tools (it asks you whether to continue), 20 calls in one reply, 300 calls in one scope and 50 proposals in one run. Press Ctrl-D or type `/done` during an interview to stop; proposals already made stay in the inbox.
+
+Chunk summaries are cached in `<cache dir>/onboard` (the OS cache directory, or `FBRAIN_CACHE_DIR`), outside your brain. A rerun summarises only chunks whose text, model or instructions changed.
+
+### The `[llm]` table
+
+Put it in the user config file, not in a brain's `.fbrain.toml`. Ollama on your machine:
+
+```toml
+[llm]
+provider = "openai"
+base_url = "http://localhost:11434/v1"
+model = "llama3.1"
+```
+
+Anthropic:
+
+```toml
+[llm]
+provider = "anthropic"
+model = "claude-sonnet-4-5"
+api_key_env = "ANTHROPIC_API_KEY"
+```
+
+Keys, plain `http` rules and the other settings are in [docs/config.md](docs/config.md).
 
 ## Daily use
 
@@ -96,7 +149,7 @@ Settings live in `.fbrain.toml` in the brain; the keys are listed in [docs/confi
 
 ### Review proposals
 
-Agents and the `onboard` and `interview` commands never write to the notes. They write a file to `inbox/` with `fbrain propose` (the MCP `propose` tool does the same), after listing notes that may conflict or duplicate it.
+Agents and the `onboard` and `interview` commands never write to the notes. They write a file to `inbox/` with `fbrain propose` (the MCP `propose` tool does the same), after listing notes that may conflict or duplicate it. A model run through `[llm]` proposes through the same checks.
 
 ```sh
 fbrain inbox            # pending proposals, oldest first
@@ -166,7 +219,7 @@ On WSL, a brain on a Windows drive (`/mnt/<drive>`) without uid mapping can make
 
 ## Privacy
 
-- Everything stays on your machine. fbrain downloads the model once from Hugging Face and makes no other network request. `FBRAIN_OFFLINE=1` blocks even that.
+- Search, serve, the hooks and the brief stay on your machine. fbrain downloads the embedding model once from Hugging Face. `FBRAIN_OFFLINE=1` blocks that download. Onboarding sends text to a model only through your agent or an `[llm]` endpoint you configured, and shows a remote endpoint's source list first; `gh` makes its own requests when onboarding reads pull requests and issues.
 - Notes with `private: true` in their frontmatter are never shown to agents: the MCP server, the session brief, `INDEX.md` and the CLI (`search`, `get`, `lint`, and the conflict lists of `propose`, `onboard` and `interview`) all leave them out, and the MCP counts skip them. A note whose frontmatter cannot be parsed is treated as private and protected until you fix it; plain `fbrain lint` still names it, as `frontmatter does not parse`, and reports nothing else about hidden notes. You see everything with `--private` on `fbrain search`, `fbrain get` and `fbrain lint`, and `propose`, `onboard` and `interview` read private notes without a flag. Both work only for you: stdin must be a terminal and no agent marker (`FBRAIN_HARNESS`, Claude Code's own marker) may be set, otherwise `--private` exits with code 3. This is a convention, as it is for `review`: fbrain does not stop an agent that has shell access and removes the markers. After upgrading, run `fbrain lint --fix` once so an older `INDEX.md` loses private titles.
 - Writes never follow a symbolic link at the target on Linux and macOS: review and `lint --fix` open the parent folder first and write relative to it. On Windows the write checks the path and then renames, with no folder handle, so a symlink or junction swapped in between the check and the rename is not caught, and `is_symlink` does not see junctions at all. This matters only if another process can write inside your brain while you review; keep the brain in a folder only your user can write to.
 - The resident process listens on a user-only socket or pipe and requires a token stored in a file only your user can read.
