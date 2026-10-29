@@ -125,7 +125,7 @@ Anthropic:
 ```toml
 [llm]
 provider = "anthropic"
-model = "claude-sonnet-4-5"
+model = "claude-sonnet-5-5"
 api_key_env = "ANTHROPIC_API_KEY"
 ```
 
