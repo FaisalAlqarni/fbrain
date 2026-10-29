@@ -727,8 +727,8 @@ fn a_private_note_is_not_in_the_system_prompt() {
         .any(|b| b.contains("Decision - Salary")));
 }
 
-#[test]
-fn review_routes_to_the_review_scope() {
+/// A brain with an expired note in `projects/shop/status.md` and a mapped shop repo.
+fn review_fx() -> Fx {
     let sb = Sandbox::new();
     let r = sb.root.join("shop");
     write(&r, "a.txt", "a");
@@ -751,22 +751,27 @@ fn review_routes_to_the_review_scope() {
     );
     common::git(&b, &["init", "-q"]);
     commit_all(&b, "notes");
-    let fx = Fx {
+    Fx {
         sb,
-        brain: b.clone(),
+        brain: b,
         repo: r,
-    };
+    }
+}
+
+fn review(fx: &Fx) -> assert_cmd::Command {
+    let mut c = fx.sb.cmd();
+    c.arg("--brain")
+        .arg(&fx.brain)
+        .args(["interview", "--review"]);
+    c
+}
+
+#[test]
+fn review_routes_to_the_review_scope() {
+    let fx = review_fx();
     let stub = StubProvider::start(many(openai("Question?")));
     llm(&fx, "openai", &stub.url(), "");
-    let out = fx
-        .sb
-        .cmd()
-        .arg("--brain")
-        .arg(&b)
-        .args(["interview", "--review"])
-        .write_stdin("")
-        .output()
-        .unwrap();
+    let out = review(&fx).write_stdin("").output().unwrap();
     assert!(out.status.success(), "{}", text(&out).1);
     let reqs = stub.requests();
     let first = reqs
@@ -1035,4 +1040,60 @@ fn a_repo_mapped_to_another_project_is_refused() {
         "{err}"
     );
     assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn a_remote_review_without_brain_notes_stops_before_any_request() {
+    let fx = review_fx();
+    let stub = StubProvider::start(many(openai("Question?")));
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("b")),
+    );
+    let out = review(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("\n")
+        .output()
+        .unwrap();
+    let (_, err) = text(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains(
+            "review reads your notes; tick brain:notes to send them, or use a local endpoint"
+        ),
+        "{err}"
+    );
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
+fn a_remote_review_with_brain_notes_ticked_proceeds() {
+    let fx = review_fx();
+    let stub = StubProvider::start(many(openai("Question?")));
+    llm(
+        &fx,
+        "openai",
+        &stub.url(),
+        &format!("api_key = \"{}\"", key("b")),
+    );
+    let probe = review(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin("q\n")
+        .output()
+        .unwrap();
+    let n = text(&probe)
+        .1
+        .lines()
+        .find(|l| l.contains("brain:notes"))
+        .and_then(|l| l.trim().split('.').next().map(str::to_string))
+        .expect("a brain:notes line");
+    let out = review(&fx)
+        .env("FBRAIN_TEST_TREAT_AS_REMOTE", "1")
+        .write_stdin(format!("{n}\n\n"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out).1);
+    assert!(!loop_requests(&stub).is_empty());
 }

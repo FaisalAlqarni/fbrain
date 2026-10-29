@@ -285,6 +285,10 @@ pub(crate) fn run_scope(
     let ids = consent(&sources, llm, &mut |p| input.line(p))?;
     sources.retain(|s| ids.contains(&s.id));
     let notes = ids.iter().any(|i| i == BRAIN_NOTES);
+    // The review items name notes and their open questions; they go to the model with the notes.
+    if *scope == Scope::Review && !notes {
+        bail!("review reads your notes; tick brain:notes to send them, or use a local endpoint");
+    }
     let summaries = map_step(llm, &chunks(&sources, chunk_tokens()), cache)?;
     let mut done = done_reply(brain, scope, repo.as_deref(), &summaries)?;
     if !notes {
