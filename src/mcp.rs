@@ -46,7 +46,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 const MAX_TEXT: usize = 2000;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_SUMMARY: usize = 16_000;
-const MAX_CLIENT_NAME: usize = 64;
+pub(crate) const MAX_CLIENT_NAME: usize = 64;
 
 #[derive(Deserialize, JsonSchema)]
 struct SearchParams {
@@ -823,7 +823,7 @@ impl Fbrain {
         let (brain, _) = self.tools.brain()?;
         let repo = session.repo.as_deref().map(Path::new);
         let mut v = onboard::done_reply(&brain, &session.scope, repo, session.summaries())?;
-        let pages = onboard::pages(session.summaries());
+        let pages = onboard::pages(session.summaries(), self.reserved(session)?);
         v["summaries"] = Value::Array(
             v["summaries"]
                 .as_array()
@@ -835,12 +835,20 @@ impl Fbrain {
         Ok(v)
     }
 
+    /// Characters of page 1 that are not summaries: the notes, the paths and the instructions.
+    fn reserved(&self, session: &onboard::Session) -> Result<usize> {
+        let (brain, _) = self.tools.brain()?;
+        let repo = session.repo.as_deref().map(Path::new);
+        let bare = onboard::done_reply(&brain, &session.scope, repo, &[])?;
+        Ok(bare.to_string().chars().count() + onboard::DRAFT.chars().count())
+    }
+
     fn do_onboard_page(&self, p: OnboardPageParams) -> Result<Value> {
         let held = lock(&self.session);
         let session = held
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("no onboarding session; call onboard first"))?;
-        let pages = onboard::pages(session.summaries());
+        let pages = onboard::pages(session.summaries(), self.reserved(session)?);
         let range = p
             .page
             .checked_sub(1)
@@ -855,6 +863,9 @@ impl Fbrain {
 
     fn do_onboard_summary(&self, p: OnboardSummaryParams) -> Result<Value> {
         check_len("summary", &p.summary, MAX_SUMMARY)?;
+        if p.summary.trim().is_empty() {
+            bail!("summary is empty");
+        }
         let mut held = lock(&self.session);
         let session = held
             .as_mut()
@@ -883,8 +894,10 @@ impl Fbrain {
         }
         let key = (scope.clone(), p.repo.clone());
         let mut kept = lock(&self.onboard);
-        if !kept.contains_key(&key) {
-            let sources = onboard::collect(&brain, &scope, p.repo.as_deref().map(Path::new))?;
+        // The snapshot serves the consent call that follows a list; every list starts afresh.
+        if p.consent.is_none() || !kept.contains_key(&key) {
+            let mut sources = onboard::collect(&brain, &scope, p.repo.as_deref().map(Path::new))?;
+            onboard::note_cuts(&mut sources, onboard::chunk_tokens());
             kept.insert(key.clone(), sources);
         }
         if let Some(consent) = &p.consent {
