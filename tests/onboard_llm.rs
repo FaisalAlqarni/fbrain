@@ -397,9 +397,15 @@ fn onboard_summarises_every_repo_for_me_and_for_each_project() {
         .unwrap();
     let (o, err) = text(&out);
     assert!(out.status.success(), "{err}");
-    let n = stub.requests().len();
+    // A chunk the Me pass cached is not requested again for its project, so requests <= summaries.
+    let ready: usize = o
+        .trim_end()
+        .rsplit("summaries ready: ")
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no summaries line in {o}"));
     assert!(
-        o.trim_end().ends_with(&format!("summaries ready: {n}")),
+        !stub.requests().is_empty() && stub.requests().len() <= ready,
         "{o}"
     );
     for needle in ["Shop sells tea.", "Kiosk prints tickets."] {
