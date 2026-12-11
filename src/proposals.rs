@@ -1,7 +1,7 @@
 //! Proposals: agents and the user ask for a change by writing a file to `inbox/`. Nothing
 //! outside `inbox/` is written here.
 
-use crate::brain::Brain;
+use crate::brain::{is_untouched_stub, Brain};
 use crate::config;
 use crate::index::{embed, text, Index};
 use crate::note::{split_frontmatter, FmValue, Note};
@@ -202,7 +202,7 @@ pub fn check(brain: &Brain, mut input: ProposalInput) -> Result<ProposalInput> {
     check_resolved(&root, &input.target, "target")?;
     let exists = root.join(&input.target).is_file();
     match input.op {
-        Op::Add if exists => {
+        Op::Add if exists && !is_untouched_stub(&root, &input.target) => {
             return invalid(format!(
                 "target exists: {} (use --op update or supersede)",
                 input.target

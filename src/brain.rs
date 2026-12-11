@@ -8,6 +8,8 @@ use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
 const CONFIG_FILE: &str = ".fbrain.toml";
+/// The `ME.md` that `init` writes.
+const ME_STUB: &str = "# Me\n\n<!-- fbrain:init-stub -->\n";
 const STANDARD_DIRS: [&str; 4] = ["me", "setup", "projects", "inbox"];
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -238,6 +240,13 @@ impl Brain {
     }
 }
 
+/// Whether `rel` is `ME.md` exactly as `init` wrote it (any line endings). It holds nothing of
+/// the owner's, so `add` may fill it.
+pub(crate) fn is_untouched_stub(root: &Path, rel: &str) -> bool {
+    rel == "ME.md"
+        && std::fs::read_to_string(root.join(rel)).is_ok_and(|t| t.replace("\r\n", "\n") == ME_STUB)
+}
+
 fn make_standard_dirs(path: &Path) -> Result<()> {
     for d in STANDARD_DIRS {
         std::fs::create_dir_all(path.join(d))?;
@@ -288,7 +297,7 @@ pub fn init(path: &Path, name: &str, force: bool) -> Result<()> {
     make_standard_dirs(path)?;
     let me = path.join("ME.md");
     if !me.exists() {
-        std::fs::write(&me, "# Me\n\n<!-- fbrain:init-stub -->\n")?;
+        std::fs::write(&me, ME_STUB)?;
     }
     if !inside_git_repo(path) {
         let status = Command::new("git")

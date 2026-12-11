@@ -310,3 +310,57 @@ fn notes_and_instructions_count_against_the_first_page() {
     assert!(first <= 11, "{first}");
     assert_eq!(v["pages"], 2);
 }
+
+/// A brain as `init` leaves it: `ME.md` is the stub.
+fn fresh_brain(sb: &Sandbox) -> PathBuf {
+    let b = sb.root.join("fresh");
+    sb.cmd()
+        .args(["init", "--no-model"])
+        .arg(&b)
+        .assert()
+        .success();
+    b
+}
+
+fn add_me(c: &mut Mcp) -> Value {
+    c.call(
+        "propose",
+        json!({"op": "add", "target": "ME.md", "body": "# Me\n\n## Role\n\nBaker.\n",
+               "source": "owner interview", "rationale": "profile"}),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn add_fills_the_me_stub_that_init_wrote() {
+    let sb = Sandbox::new();
+    let b = fresh_brain(&sb);
+    let r = add_me(&mut client(&sb, &b, &[]));
+    assert_ne!(r["isError"], true, "{r}");
+    let reply: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
+    let mut cmd = sb.std_cmd();
+    cmd.arg("--brain")
+        .arg(&b)
+        .args(["review", reply["id"].as_str().unwrap(), "--approve"]);
+    let out = common::owner_output(cmd);
+    assert!(out.status.success(), "{out:?}");
+    let me = fs::read_to_string(b.join("ME.md")).unwrap();
+    assert!(me.contains("Baker."), "{me}");
+    assert!(!me.contains("init-stub"), "{me}");
+}
+
+#[test]
+fn add_is_refused_once_the_owner_edited_the_me_stub() {
+    let sb = Sandbox::new();
+    let b = fresh_brain(&sb);
+    // The marker stays: only the untouched stub counts as missing.
+    let mine = "# Me\n\n<!-- fbrain:init-stub -->\n\nI bake.\n";
+    write(&b, "ME.md", mine);
+    let r = add_me(&mut client(&sb, &b, &[]));
+    assert_eq!(r["isError"], true, "{r}");
+    assert_eq!(
+        r["content"][0]["text"],
+        "target exists: ME.md (use --op update or supersede)"
+    );
+    assert_eq!(fs::read_to_string(b.join("ME.md")).unwrap(), mine);
+}
