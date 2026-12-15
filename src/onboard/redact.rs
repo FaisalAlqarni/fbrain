@@ -90,7 +90,28 @@ fn assignment(s: &[u8]) -> Option<(usize, usize)> {
         .iter()
         .take_while(|b| !b.is_ascii_whitespace())
         .count();
-    (n > 0).then_some((i, n))
+    // `max_tokens: 4096` and `Token: rotated` are not secrets: a name that only contains
+    // `token` needs a value that looks like one.
+    let strong = NAMES
+        .iter()
+        .filter(|k| **k != "token")
+        .any(|k| name.contains(k));
+    (n > 0 && (strong || secret_looking(&s[i..i + n]))).then_some((i, n))
+}
+
+/// A value that looks like a credential: a quoted string of 8 or more characters, or a run of
+/// 8 or more letters, digits and `+/_-.=` with at least one of each of letters and digits.
+fn secret_looking(v: &[u8]) -> bool {
+    if let Some(q @ (b'"' | b'\'')) = v.first() {
+        let inner = &v[1..];
+        return inner.iter().position(|b| b == q).unwrap_or(inner.len()) >= 8;
+    }
+    let run: Vec<u8> = v
+        .iter()
+        .copied()
+        .take_while(|b| b.is_ascii_alphanumeric() || b"+/_-.=".contains(b))
+        .collect();
+    run.len() >= 8 && run.iter().any(u8::is_ascii_alphabetic) && run.iter().any(u8::is_ascii_digit)
 }
 
 /// `password is hunter2`: the offset where the word starts and its length.
@@ -161,6 +182,12 @@ fn is_local(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"._%+-".contains(&b)
 }
 
+/// Endings that make `a@b.<ending>` a file name, not an address.
+const FILE_TYPES: [&str; 15] = [
+    "md", "rs", "toml", "json", "yaml", "yml", "txt", "js", "ts", "py", "rb", "html", "css",
+    "lock", "log",
+];
+
 /// An email address at the start of `s`.
 fn email(s: &[u8]) -> Option<usize> {
     let local = s.iter().take_while(|b| is_local(**b)).count();
@@ -178,55 +205,72 @@ fn email(s: &[u8]) -> Option<usize> {
         .rposition(|b| b.is_ascii_alphanumeric())
         .map_or(0, |p| p + 1)];
     let tld = domain.rsplit(|b| *b == b'.').next().unwrap_or_default();
+    let file = FILE_TYPES
+        .iter()
+        .any(|t| tld.eq_ignore_ascii_case(t.as_bytes()));
+    // `git@github.com:org/repo.git` is an ssh address, `notes@2026-12.md` a file name.
+    let ssh = dom.get(n) == Some(&b':');
     let ok = domain.contains(&b'.')
         && !domain.starts_with(b".")
         && tld.len() >= 2
-        && tld.iter().all(u8::is_ascii_alphabetic);
+        && tld.iter().all(u8::is_ascii_alphabetic)
+        && !file
+        && !ssh;
     ok.then_some(local + 1 + domain.len())
 }
 
-/// A phone number at the start of `s`: `+` and at least 9 digits, with spaces, dashes,
-/// parentheses or dots between them; or 9 to 15 digits in groups of at most 4 with a separator
-/// (`(555) 123-4567`). Plain digit runs, dates and dotted versions are not phone numbers.
+/// A phone number at the start of `s`: `+` (or `00`) and 9 to 15 digits with spaces, dashes,
+/// parentheses or dots between them; or a local layout: `(555) 123-4567`, `555-123-4567`,
+/// `055 123 4567`. Other runs of numbers, dates and dotted versions are not phone numbers.
 fn phone(s: &[u8]) -> Option<usize> {
-    // A date such as 2026-12-15 is not a number to call, whatever follows it.
-    let iso = s.len() >= 10
-        && s[..10].iter().enumerate().all(|(i, b)| match i {
-            4 | 7 => *b == b'-',
-            _ => b.is_ascii_digit(),
-        });
-    if iso {
-        return None;
-    }
     let plus = s.first() == Some(&b'+');
-    let mut i = usize::from(plus || s.first() == Some(&b'('));
-    let (mut digits, mut group, mut seps, mut run) = (0, 0, 0, 0);
-    let (mut small, mut end) = (true, 0);
-    while let Some(&c) = s.get(i) {
-        if c.is_ascii_digit() {
-            digits += 1;
-            group += 1;
-            small &= group <= 4;
-            run = 0;
-            end = i + 1;
-        } else if matches!(c, b' ' | b'-' | b'(' | b')') || (plus && c == b'.') {
-            seps += 1;
-            group = 0;
-            run += 1;
-            if run > 2 {
+    if plus || s.starts_with(b"00") {
+        let mut i = if plus { 1 } else { 2 };
+        let (mut digits, mut run, mut end) = (0, 0, 0);
+        while let Some(&c) = s.get(i) {
+            if c.is_ascii_digit() {
+                digits += 1;
+                run = 0;
+                end = i + 1;
+            } else if matches!(c, b' ' | b'-' | b'(' | b')') || (plus && c == b'.') {
+                run += 1;
+                if run > 2 {
+                    break;
+                }
+            } else {
                 break;
             }
-        } else {
-            break;
+            i += 1;
         }
-        i += 1;
+        return (9..=15).contains(&digits).then_some(end);
     }
-    let shape = if plus {
-        digits >= 9
-    } else {
-        seps >= 1 && small
+    local_layout(s)
+}
+
+/// `(ddd) ddd-dddd`, `ddd-ddd-dddd` or `ddd ddd dddd`, not inside a longer number.
+fn local_layout(s: &[u8]) -> Option<usize> {
+    let digits = |from: usize, n: usize| {
+        s.get(from..from + n)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
     };
-    (shape && (9..=15).contains(&digits)).then_some(end)
+    let end = if s.first() == Some(&b'(') {
+        let gap = usize::from(s.get(5) == Some(&b' '));
+        (digits(1, 3)
+            && s.get(4) == Some(&b')')
+            && digits(5 + gap, 3)
+            && matches!(s.get(8 + gap), Some(b'-' | b' '))
+            && digits(9 + gap, 4))
+        .then_some(13 + gap)?
+    } else {
+        let sep = *s.get(3)?;
+        (digits(0, 3)
+            && matches!(sep, b'-' | b' ')
+            && digits(4, 3)
+            && s.get(7) == Some(&sep)
+            && digits(8, 4))
+        .then_some(12)?
+    };
+    (!s.get(end).is_some_and(u8::is_ascii_digit)).then_some(end)
 }
 
 /// Drops private key blocks, line by line.
@@ -368,7 +412,7 @@ mod tests {
     #[test]
     fn secret_and_token_assignments_are_replaced() {
         assert_eq!(redact("secret=abc1 x"), "secret=[redacted] x");
-        assert_eq!(redact("token: abc2 x"), "token: [redacted] x");
+        assert_eq!(redact("token: abcd1234 x"), "token: [redacted] x");
     }
 
     #[test]
@@ -378,7 +422,7 @@ mod tests {
                 "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG ok",
                 "AWS_SECRET_ACCESS_KEY=[redacted] ok",
             ),
-            ("GITHUB_TOKEN = abc", "GITHUB_TOKEN = [redacted]"),
+            ("GITHUB_TOKEN = abcd1234xy", "GITHUB_TOKEN = [redacted]"),
             ("db_passwd:abc", "db_passwd:[redacted]"),
             ("x-api-key: abc", "x-api-key: [redacted]"),
             ("MY_PRIVATE_KEY=abc", "MY_PRIVATE_KEY=[redacted]"),
@@ -388,7 +432,7 @@ mod tests {
             assert_eq!(redact(t), want, "{t}");
         }
         // The word alone, or a name without a value, is not a secret.
-        for t in ["the token expired", "secret santa", "tokens: none yet"] {
+        for t in ["the token expired", "secret santa", "secret: none yet"] {
             assert_eq!(redact(t).contains("[redacted]"), t.contains(':'), "{t}");
         }
     }
@@ -449,6 +493,10 @@ mod tests {
             "(555) 123-4567",
             "555-123-4567",
             "+44.20.7946.0958",
+            "+966 55 123 4567",
+            "+1 (555) 123-4567",
+            "055 123 4567",
+            "00966551234567",
         ] {
             assert_eq!(
                 redact(&format!("call {t} now")),
@@ -466,8 +514,36 @@ mod tests {
             "5551234567",
             "ticket 4821",
             "+1234",
+            "Latency p50/p95/p99: 120 340 560 ms.",
+            "Batch sizes 100-200-300 tested.",
+            "Counts 10 20 30 40 50 rows.",
+            "Released on 15 12 2026 1530.",
+            "Population 1 000 000 000 approx.",
         ] {
             assert_eq!(redact(t), t, "{t}");
+        }
+    }
+
+    #[test]
+    fn ordinary_lines_that_mention_tokens_and_addresses_are_left_alone() {
+        for t in [
+            "Raised max_tokens: 4096",
+            "input_tokens: 1200, output_tokens: 300",
+            "**Token:** rotated by ops.",
+            "Pinged git@github.com:org/repo.git",
+            "Read notes@2026-12.md later.",
+            "see a@b.toml and c@d.json",
+            "token: short",
+        ] {
+            assert_eq!(redact(t), t, "{t}");
+        }
+        for (t, want) in [
+            ("api_token: Zx81hK29qLmN", "api_token: [redacted]"),
+            ("{\"token\": \"abcdefghij\"}", "{\"token\": [redacted]"),
+            ("GITHUB_TOKEN=ghx9f8e7d6c5b4a", "GITHUB_TOKEN=[redacted]"),
+            ("mail me at a.b@c.org", "mail me at [redacted]"),
+        ] {
+            assert_eq!(redact(t), want, "{t}");
         }
     }
 }
