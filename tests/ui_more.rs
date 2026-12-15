@@ -1030,3 +1030,523 @@ fn stats_has_no_write_route() {
         405
     );
 }
+
+// ---------- settings ----------
+
+const SECRET: &str = "sk-SECRET123";
+
+fn user_config(brain: &std::path::Path) -> String {
+    format!(
+        "# my config comment\ndefault = \"uimore\"\nserve_idle_minutes = 20\n\n[[brain]]\nname = \"uimore\"\npath = \"{}\"\n\n[llm]\napi_key = \"{SECRET}\"\nprovider = \"openai\"\nmodel = \"m1\"\nbase_url = \"https://user:pw@api.example.com/v1?token=abc\"\n\n[other]\nkeep = \"me\" # an unknown table\n",
+        brain.display()
+    )
+}
+
+const BRAIN_EXTRA: &str = "# a brain comment\ncustom = \"kept\"\n\n[auto_approve]\nenabled = true # why\nundo_days = 5\n\n[projects.shop]\nrepos = [\"/tmp/x\"]\n";
+
+fn settings_ui() -> Ui {
+    let sb = Sandbox::new();
+    let b = brain_with(&sb, BRAIN_EXTRA, &[("a.md", "# A\n\nx\n")]);
+    write(&sb.root.join("config"), "config.toml", &user_config(&b));
+    start_with(sb, b)
+}
+
+fn user_file(ui: &Ui) -> std::path::PathBuf {
+    ui.sb.root.join("config/config.toml")
+}
+
+/// What the page would post for the files as they are.
+fn same_form(ui: &Ui) -> Vec<(String, String)> {
+    let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+    vec![
+        p("serve_idle", "20"),
+        p("default", "uimore"),
+        p("brain_a_0", "uimore"),
+        p("brain_b_0", &ui.brain.display().to_string()),
+        p("aa_present", "1"),
+        p("aa_enabled", "1"),
+        p("aa_ops", "add"),
+        p("aa_ops", "update"),
+        p("aa_paths", "projects/*/work-log/**\nprojects/*/lessons/**"),
+        p("aa_max_conflict_score", "0.75"),
+        p("aa_max_bytes", "8000"),
+        p("aa_undo_days", "5"),
+        p("aa_model_check", "off"),
+        p("proj_a_0", "shop"),
+        p("proj_b_0", "/tmp/x"),
+    ]
+}
+
+fn with(form: &[(String, String)], changes: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = form
+        .iter()
+        .filter(|(k, _)| !changes.iter().any(|(c, _)| c == k))
+        .cloned()
+        .collect();
+    out.extend(changes.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    out
+}
+
+fn send(ui: &Ui, path: &str, form: &[(String, String)]) -> Resp {
+    let pairs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    post(ui, path, &pairs)
+}
+
+fn no_secret(r: &Resp, what: &str) {
+    assert!(
+        !r.body.contains(SECRET) && !r.body.contains("pw@") && !r.body.contains("token=abc"),
+        "{what}: the key or the url's secrets are in the page"
+    );
+}
+
+#[test]
+fn settings_shows_every_key_with_help_and_never_the_api_key() {
+    let ui = settings_ui();
+    let r = get(&ui, "/settings");
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    no_secret(&r, "/settings");
+    assert_no_inline_code(b, "/settings");
+    // Brains, maps, idle time.
+    assert!(
+        b.contains("name=\"brain_a_0\" value=\"uimore\"")
+            && b.contains("name=\"serve_idle\"")
+            && b.contains("value=\"20\""),
+        "{b}"
+    );
+    assert!(b.contains("name=\"default\" type=\"text\" value=\"uimore\""));
+    // Every [auto_approve] key, with its current value and a line of help.
+    for needle in [
+        "name=\"aa_enabled\" value=\"1\" checked",
+        "name=\"aa_ops\" value=\"add\" checked",
+        "name=\"aa_ops\" value=\"update\" checked",
+        "projects/*/work-log/**\nprojects/*/lessons/**</textarea>",
+        "name=\"aa_max_conflict_score\" type=\"text\" inputmode=\"decimal\" size=\"6\" value=\"0.75\"",
+        "value=\"8000\"",
+        "name=\"aa_undo_days\" type=\"text\" inputmode=\"numeric\" size=\"4\" value=\"5\"",
+        "<option value=\"off\" selected>",
+        "name=\"aa_allow_remote\" value=\"1\">",
+        "Off by default. When on",
+        "Days an automatic change can be undone",
+        "Lets the model check use",
+    ] {
+        assert!(b.contains(needle), "{needle}\n{b}");
+    }
+    // The project repo map.
+    assert!(
+        b.contains("name=\"proj_a_0\" value=\"shop\"") && b.contains(">/tmp/x</textarea>"),
+        "{b}"
+    );
+    // [llm]: endpoint without its userinfo or query, the key only as set or not set.
+    assert!(
+        b.contains("<th scope=\"row\">Endpoint</th><td>https://api.example.com</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">API key</th><td>set</td>"),
+        "{b}"
+    );
+    assert!(b.contains("<th scope=\"row\">Model</th><td>m1</td>"));
+    // The theme is still here, and posts where it did.
+    assert!(
+        b.contains("action=\"/settings/theme\"") && b.contains("name=\"theme\" value=\"dark\"")
+    );
+}
+
+#[test]
+fn a_form_that_matches_the_files_has_nothing_to_change() {
+    let ui = settings_ui();
+    let before = (
+        std::fs::read(user_file(&ui)).unwrap(),
+        std::fs::read(ui.brain.join(".fbrain.toml")).unwrap(),
+    );
+    let r = send(&ui, "/settings/preview", &same_form(&ui));
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("Nothing to change"), "{}", r.body);
+    no_secret(&r, "no change");
+    assert_eq!(
+        before,
+        (
+            std::fs::read(user_file(&ui)).unwrap(),
+            std::fs::read(ui.brain.join(".fbrain.toml")).unwrap()
+        )
+    );
+}
+
+#[test]
+fn a_save_shows_the_diff_first_then_writes_keeping_comments_and_unknown_keys() {
+    let ui = settings_ui();
+    let user_before = std::fs::read_to_string(user_file(&ui)).unwrap();
+    let brain_before = read(&ui.brain, ".fbrain.toml");
+    let changed = with(
+        &same_form(&ui),
+        &[
+            ("serve_idle", "25"),
+            ("brain_a_1", "second"),
+            ("brain_b_1", "/tmp/second-brain"),
+            ("aa_undo_days", "9"),
+            (
+                "aa_paths",
+                "projects/*/work-log/**\nprojects/*/lessons/**\nprojects/*/tips/**",
+            ),
+            ("aa_allow_remote", "1"),
+            ("proj_a_1", "blog"),
+            ("proj_b_1", "/tmp/blog\n/tmp/blog2"),
+        ],
+    );
+    // Step one: the diff. Nothing is written.
+    let p = send(&ui, "/settings/preview", &changed);
+    assert_eq!(p.status, 200, "{}", p.body);
+    no_secret(&p, "preview");
+    assert_no_inline_code(&p.body, "preview");
+    let plain = p
+        .body
+        .replace("<mark class=\"w\">", "")
+        .replace("</mark>", "");
+    let b = &plain;
+    assert!(
+        b.contains("Review the changes") && b.contains("Write these changes"),
+        "{b}"
+    );
+    assert!(b.contains("serve_idle_minutes = 25"), "{b}");
+    assert!(
+        b.contains("/tmp/second-brain")
+            && b.contains("undo_days = 9")
+            && b.contains("projects/*/tips/**"),
+        "{b}"
+    );
+    assert!(
+        b.contains("allow_remote = true") && b.contains("/tmp/blog2"),
+        "{b}"
+    );
+    // Where the key sits next to a change, it is hidden in the diff.
+    assert!(b.contains("api_key = &quot;(hidden)&quot;"), "{b}");
+    assert!(
+        b.contains("action=\"/settings/save\"")
+            && b.contains("name=\"old_user\"")
+            && b.contains("name=\"old_brain\""),
+        "{b}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(user_file(&ui)).unwrap(),
+        user_before
+    );
+    assert_eq!(read(&ui.brain, ".fbrain.toml"), brain_before);
+    // Step two: the confirming post carries the same fields and the hashes of the old files.
+    let hashes: Vec<(String, String)> = ["old_user", "old_brain"]
+        .iter()
+        .map(|k| {
+            let at = b.find(&format!("name=\"{k}\" value=\"")).unwrap()
+                + format!("name=\"{k}\" value=\"").len();
+            (k.to_string(), b[at..at + 64].to_string())
+        })
+        .collect();
+    let mut confirm = changed.clone();
+    confirm.extend(hashes);
+    let s = send(&ui, "/settings/save", &confirm);
+    assert_eq!(location(&s), "/settings?done=1");
+    let page = get(&ui, "/settings?done=1");
+    no_secret(&page, "after save");
+    assert!(
+        page.body.contains("class=\"notice\"") && page.body.contains("Saved "),
+        "{}",
+        page.body
+    );
+    let user = std::fs::read_to_string(user_file(&ui)).unwrap();
+    let brain = read(&ui.brain, ".fbrain.toml");
+    // What changed.
+    assert!(
+        user.contains("serve_idle_minutes = 25") && user.contains("/tmp/second-brain"),
+        "{user}"
+    );
+    assert!(
+        brain.contains("undo_days = 9")
+            && brain.contains("projects/*/tips/**")
+            && brain.contains("allow_remote = true"),
+        "{brain}"
+    );
+    assert!(brain.contains("/tmp/blog2"), "{brain}");
+    // What did not: comments, unknown keys and tables, the key itself, the first brain.
+    for kept in [
+        "# my config comment",
+        &format!("api_key = \"{SECRET}\""),
+        "[other]",
+        "keep = \"me\" # an unknown table",
+        "provider = \"openai\"",
+    ] {
+        assert!(user.contains(kept), "{kept}\n{user}");
+    }
+    for kept in [
+        "# a brain comment",
+        "custom = \"kept\"",
+        "enabled = true # why",
+        "repos = [\"/tmp/x\"]",
+    ] {
+        assert!(brain.contains(kept), "{kept}\n{brain}");
+    }
+    // Both files still load, and the running page sees the new value (the undo window of the digest).
+    assert!(get(&ui, "/auto").body.contains("undo each one for 9 days"));
+    assert!(get(&ui, "/settings")
+        .body
+        .contains("name=\"brain_a_1\" value=\"second\""));
+    // The files are written, not committed.
+    assert!(git_out(&ui.brain, &["status", "--porcelain"]).contains(".fbrain.toml"));
+}
+
+#[test]
+fn a_save_without_a_matching_preview_is_refused() {
+    let ui = settings_ui();
+    let changed = with(&same_form(&ui), &[("aa_undo_days", "9")]);
+    let before = read(&ui.brain, ".fbrain.toml");
+    // No hashes at all, and the hash of something else.
+    for extra in [vec![], vec![("old_brain".to_string(), "0".repeat(64))]] {
+        let mut f = changed.clone();
+        f.extend(extra);
+        let r = send(&ui, "/settings/save", &f);
+        assert_eq!(r.status, 409, "{}", r.body);
+        assert!(r.body.contains("changed after the preview"), "{}", r.body);
+        no_secret(&r, "refused save");
+    }
+    assert_eq!(read(&ui.brain, ".fbrain.toml"), before);
+}
+
+#[test]
+fn a_file_changed_between_preview_and_save_is_not_overwritten() {
+    let ui = settings_ui();
+    let changed = with(&same_form(&ui), &[("aa_undo_days", "9")]);
+    let p = send(&ui, "/settings/preview", &changed).body;
+    let k = "name=\"old_brain\" value=\"";
+    let at = p.find(k).unwrap() + k.len();
+    let mut confirm = changed.clone();
+    confirm.push(("old_brain".into(), p[at..at + 64].into()));
+    confirm.push(("old_user".into(), String::new()));
+    // Someone edits the brain file by hand.
+    let edited = format!("{}# hand edit\n", read(&ui.brain, ".fbrain.toml"));
+    write(&ui.brain, ".fbrain.toml", &edited);
+    let r = send(&ui, "/settings/save", &confirm);
+    assert_eq!(r.status, 409);
+    assert_eq!(read(&ui.brain, ".fbrain.toml"), edited);
+}
+
+#[test]
+fn an_invalid_form_is_refused_with_the_message_and_writes_nothing() {
+    let ui = settings_ui();
+    let before = (
+        std::fs::read(user_file(&ui)).unwrap(),
+        std::fs::read(ui.brain.join(".fbrain.toml")).unwrap(),
+    );
+    for (changes, message) in [
+        (
+            vec![("aa_undo_days", "0")],
+            "undo_days must be between 1 and 365",
+        ),
+        (
+            vec![("aa_undo_days", "x")],
+            "Undo days must be a whole number",
+        ),
+        (
+            vec![("aa_max_conflict_score", "2")],
+            "max_conflict_score must be between 0 and 1",
+        ),
+        (
+            vec![("aa_max_conflict_score", "high")],
+            "conflict score must be a number",
+        ),
+        (vec![("aa_max_bytes", "0")], "max_bytes must be at least 1"),
+        (vec![("aa_paths", "../etc/*")], "is not a note path pattern"),
+        (vec![("aa_paths", "")], "paths must not be empty"),
+        (vec![("aa_model_check", "always")], "model_check"),
+        (
+            vec![("serve_idle", "abc")],
+            "Idle minutes must be a whole number",
+        ),
+        (
+            vec![("serve_idle", "0")],
+            "Idle minutes must be a whole number",
+        ),
+        (vec![("default", "nope")], "is not in the list of brains"),
+        (
+            vec![("brain_a_1", "uimore"), ("brain_b_1", "/x")],
+            "used twice",
+        ),
+        (vec![("brain_a_1", "lonely")], "needs a name and a path"),
+        (
+            vec![("map_a_0", "/repos/x"), ("map_b_0", "ghost")],
+            "names a brain",
+        ),
+    ] {
+        for route in ["/settings/preview", "/settings/save"] {
+            let r = send(&ui, route, &with(&same_form(&ui), &changes));
+            assert_eq!(r.status, 422, "{changes:?} {route}: {}", r.body);
+            assert!(
+                r.body.contains("Nothing was written") && r.body.contains(message),
+                "{changes:?}: {message}\n{}",
+                r.body
+            );
+            no_secret(&r, "invalid");
+        }
+    }
+    // Both ops unchecked is the config's own refusal.
+    let none = same_form(&ui)
+        .into_iter()
+        .filter(|(k, _)| k != "aa_ops")
+        .collect::<Vec<_>>();
+    let r = send(&ui, "/settings/preview", &none);
+    assert!(r.body.contains("ops must not be empty"), "{}", r.body);
+    // What the owner typed is still in the form.
+    let r = send(
+        &ui,
+        "/settings/preview",
+        &with(
+            &same_form(&ui),
+            &[("aa_undo_days", "0"), ("brain_a_1", "kept-typing")],
+        ),
+    );
+    assert!(
+        r.body.contains("name=\"brain_a_1\" value=\"kept-typing\""),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        before,
+        (
+            std::fs::read(user_file(&ui)).unwrap(),
+            std::fs::read(ui.brain.join(".fbrain.toml")).unwrap()
+        )
+    );
+}
+
+#[test]
+fn a_brain_with_no_auto_approve_table_gets_one_only_when_something_changes() {
+    let sb = Sandbox::new();
+    let b = brain_with(&sb, "", &[("a.md", "# A\n")]);
+    let ui = start_with(sb, b);
+    // No user config yet: the page still opens, and saving creates it.
+    let page = get(&ui, "/settings");
+    assert_eq!(page.status, 200);
+    assert!(page.body.contains("Not configured."), "{}", page.body);
+    let form: Vec<(String, String)> = vec![
+        ("aa_present".into(), "1".into()),
+        ("aa_ops".into(), "add".into()),
+        ("aa_ops".into(), "update".into()),
+        (
+            "aa_paths".into(),
+            "projects/*/work-log/**\nprojects/*/lessons/**".into(),
+        ),
+        ("aa_max_conflict_score".into(), "0.75".into()),
+        ("aa_max_bytes".into(), "8000".into()),
+        ("aa_undo_days".into(), "7".into()),
+        ("aa_model_check".into(), "off".into()),
+    ];
+    assert!(send(&ui, "/settings/preview", &form)
+        .body
+        .contains("Nothing to change"));
+    // Turning it on adds the table; the rest of the file is as it was.
+    let on = with(&form, &[("aa_enabled", "1")]);
+    let p = send(&ui, "/settings/preview", &on);
+    assert!(
+        p.body.contains("[auto_approve]") && p.body.contains("enabled = true"),
+        "{}",
+        p.body
+    );
+    let k = "name=\"old_brain\" value=\"";
+    let at = p.body.find(k).unwrap() + k.len();
+    let mut confirm = on.clone();
+    confirm.push(("old_brain".into(), p.body[at..at + 64].into()));
+    confirm.push(("old_user".into(), String::new()));
+    assert_eq!(send(&ui, "/settings/save", &confirm).status, 303);
+    assert_eq!(
+        read(&ui.brain, ".fbrain.toml"),
+        "name = \"uimore\"\n\n[auto_approve]\nenabled = true\n"
+    );
+    assert!(!ui.sb.root.join("config/config.toml").exists());
+}
+
+#[test]
+fn the_settings_posts_need_our_own_origin_and_only_a_post() {
+    let ui = settings_ui();
+    let before = (
+        std::fs::read(user_file(&ui)).unwrap(),
+        std::fs::read(ui.brain.join(".fbrain.toml")).unwrap(),
+    );
+    let pairs = [("aa_undo_days", "9"), ("aa_present", "1")];
+    for route in ["/settings/preview", "/settings/save"] {
+        for from in [
+            None,
+            Some(("Origin", "http://evil.example".to_string())),
+            Some(("Origin", "null".to_string())),
+            Some((
+                "Origin",
+                format!("http://127.0.0.1:{}", ui.port.wrapping_add(1)),
+            )),
+        ] {
+            let r = post_from(&ui, route, &pairs, from.clone());
+            assert_eq!(r.status, 403, "{route} {from:?}");
+        }
+        assert_eq!(get(&ui, route).status, 405, "{route}");
+    }
+    assert_eq!(
+        before,
+        (
+            std::fs::read(user_file(&ui)).unwrap(),
+            std::fs::read(ui.brain.join(".fbrain.toml")).unwrap()
+        )
+    );
+}
+
+#[test]
+fn hostile_text_in_the_settings_is_shown_as_text() {
+    let hostile = "<script>alert(1)</script><b>boom</b>\"'";
+    let sb = Sandbox::new();
+    let b = brain_with(&sb, "", &[("a.md", "# A\n")]);
+    write(
+        &sb.root.join("config"),
+        "config.toml",
+        &format!(
+            "[[brain]]\nname = \"a<img/src=x/onerror=alert(1)>\"\npath = \"{}\"\n",
+            b.display()
+        ),
+    );
+    let ui = start_with(sb, b);
+    let r = get(&ui, "/settings");
+    assert_eq!(r.status, 200);
+    assert_inert(&r.body, "/settings");
+    assert!(
+        r.body.contains("a&lt;img/src=x/onerror=alert(1)&gt;"),
+        "{}",
+        r.body
+    );
+    let form = vec![
+        ("brain_a_0".to_string(), hostile.to_string()),
+        ("brain_b_0".to_string(), hostile.to_string()),
+        ("default".to_string(), hostile.to_string()),
+        ("aa_present".to_string(), "1".to_string()),
+        ("aa_paths".to_string(), hostile.to_string()),
+        ("proj_a_0".to_string(), hostile.to_string()),
+        ("proj_b_0".to_string(), format!("</textarea>{hostile}")),
+        ("aa_max_conflict_score".to_string(), hostile.to_string()),
+    ];
+    let r = send(&ui, "/settings/preview", &form);
+    assert_eq!(r.status, 422);
+    assert_inert(&r.body, "preview with errors");
+    assert!(
+        r.body.contains("&lt;/textarea&gt;&lt;script&gt;"),
+        "{}",
+        r.body
+    );
+    // A valid change with hostile values reaches the confirm page, where they are in hidden fields.
+    let ok = vec![
+        (
+            "brain_a_0".to_string(),
+            "<script>alert(1)</script>".to_string(),
+        ),
+        ("brain_b_0".to_string(), ui.brain.display().to_string()),
+        (
+            "default".to_string(),
+            "<script>alert(1)</script>".to_string(),
+        ),
+    ];
+    let r = send(&ui, "/settings/preview", &ok);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_inert(&r.body, "confirm page");
+}

@@ -510,6 +510,22 @@ section h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .top code { font-size: 12px; }
 section h2 .n { margin-left: 6px; }
 
+/* Settings */
+.settings section { margin-bottom: 8px; }
+.settings h2, main > section > h2 { margin-top: 26px; }
+.rows { border-collapse: collapse; width: 100%; max-width: 760px; }
+.rows th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 500; padding: 0 8px 4px 0; }
+.rows td { padding: 3px 8px 3px 0; vertical-align: top; }
+.rows input[type="text"], .rows textarea { width: 100%; }
+.rows textarea { font-family: var(--mono); font-size: 12.5px; }
+.field { margin: 0 0 16px; max-width: 760px; }
+.field textarea { display: block; width: 100%; margin: 4px 0 0; font-family: var(--mono); font-size: 13px; }
+.field label { cursor: pointer; }
+.kinds label { margin: 0 14px 0 8px; }
+.help { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; max-width: 70ch; }
+.savebar { margin: 20px 0 8px; }
+.confirm .row .sub { margin-left: 8px; }
+
 /* Below 980px the rail becomes a top bar. */
 @media (max-width: 980px) {
   .app { grid-template-columns: 1fr; min-height: 0; }

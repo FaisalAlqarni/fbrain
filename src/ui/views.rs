@@ -122,7 +122,7 @@ fn rail(current: Screen, ctx: &Ctx) -> String {
 /// The screens that have no data of their own yet.
 pub fn screen(screen: Screen, ctx: &Ctx) -> String {
     let body = match screen {
-        Screen::Settings => settings(ctx),
+        Screen::Settings => theme_section(ctx),
         _ => "<p class=\"soon\">Coming in the next step.</p>".to_string(),
     };
     let body = format!("{}{body}", heading(screen.title()));
@@ -161,7 +161,7 @@ pub fn heading(text: &str) -> String {
     format!("<h1>{}</h1>\n", esc(text))
 }
 
-fn settings(ctx: &Ctx) -> String {
+pub fn theme_section(ctx: &Ctx) -> String {
     let mut out = String::from(
         "<section aria-labelledby=\"theme-h\">\n<h2 id=\"theme-h\">Theme</h2>\n<p class=\"sub\">System follows your operating system's light or dark setting.</p>\n",
     );

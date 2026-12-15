@@ -17,6 +17,7 @@ mod notes;
 mod prefs;
 mod searchpage;
 mod security;
+mod settings;
 mod stats;
 mod views;
 
@@ -83,7 +84,7 @@ pub struct State {
     /// the index age from it.
     cache_dir: PathBuf,
     /// What the last few writes did, for the page the browser is sent to next.
-    flashes: Mutex<Flashes>,
+    flashes: Arc<Mutex<Flashes>>,
 }
 
 /// What a write did: shown once on the page after it.
@@ -101,6 +102,21 @@ struct Flashes {
 }
 
 impl State {
+    /// This state with the brain's `.fbrain.toml` read again (the old one when it cannot be).
+    fn refreshed(&self) -> State {
+        let config =
+            Brain::open(&self.brain.path).map_or_else(|_| self.brain.config.clone(), |b| b.config);
+        State {
+            brain: Brain {
+                path: self.brain.path.clone(),
+                config,
+            },
+            port: self.port,
+            cache_dir: self.cache_dir.clone(),
+            flashes: Arc::clone(&self.flashes),
+        }
+    }
+
     /// Keeps `flash` and returns the number to put in the address (`?done=<n>`).
     fn put_flash(&self, flash: Flash) -> u64 {
         let mut f = self.flashes.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,7 +186,7 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
         brain,
         port: addr.port(),
         cache_dir: crate::config::cache_dir()?,
-        flashes: Mutex::default(),
+        flashes: Arc::default(),
     });
     let url = format!("http://127.0.0.1:{}/", state.port);
     println!("fbrain ui: {url}");
@@ -189,7 +205,9 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
 }
 
 fn serve_one(state: &State, mut request: tiny_http::Request) {
-    let mut reply = handle(state, &mut request);
+    // The brain's own config is read again for each request, so a saved setting shows at once.
+    let state = state.refreshed();
+    let mut reply = handle(&state, &mut request);
     security::harden(&mut reply);
     let mut response = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
     for (name, value) in reply.headers {
@@ -250,6 +268,17 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
                 .collect()
         })
         .unwrap_or_default();
+    if path == "/settings/preview" || path == "/settings/save" {
+        return if method == Method::Post {
+            if path == "/settings/preview" {
+                settings::preview(state, request)
+            } else {
+                settings::save(state, request)
+            }
+        } else {
+            method_not_allowed("POST")
+        };
+    }
     if path == "/health/fix" {
         return if method == Method::Post {
             health::fix(state, request)
@@ -306,6 +335,7 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
         Some(Screen::Search) if reading => searchpage::show(state, &query),
         Some(Screen::Health) if reading => health::show(state, &query),
         Some(Screen::Stats) if reading => stats::show(state),
+        Some(Screen::Settings) if reading => settings::show(state, &query),
         Some(screen) if reading => Reply::html(200, views::screen(screen, &state.ctx())),
         Some(_) => method_not_allowed("GET, HEAD"),
         None => Reply::refuse(404, "Not found", "There is nothing at this address."),
