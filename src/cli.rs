@@ -270,6 +270,9 @@ pub enum Command {
     },
     /// List pending proposals, oldest first, and the changes fbrain approved on its own that can still be undone
     Inbox {
+        /// Only the changes fbrain approved on its own that can still be undone
+        #[arg(long)]
+        auto: bool,
         /// Count this as the owner's look, also without a terminal; only Faisal passes this
         #[arg(long, hide = true)]
         yes_i_am_faisal: bool,
@@ -843,7 +846,7 @@ pub fn run(cli: Cli) -> Result<()> {
             )?;
             let index = propose_index(&brain)?;
             let (p, scan) = proposals::propose_scanned(&brain, &index, input, owner_surface())?;
-            let auto = auto::on_propose(&brain, &p, scan);
+            let auto = auto::on_propose(&brain, &p, &scan);
             if cli.json {
                 let mut v = serde_json::to_value(&p)?;
                 if let Some(a) = &auto {
@@ -1011,10 +1014,17 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Inbox { yes_i_am_faisal } => {
+        Command::Inbox {
+            yes_i_am_faisal,
+            auto: only_auto,
+        } => {
             let mut brain = open_brain(cli.brain.as_deref())?;
             brain.path = brain.path.canonicalize().unwrap_or(brain.path);
-            let list = proposals::list(&brain)?;
+            let list = if only_auto {
+                Vec::new()
+            } else {
+                proposals::list(&brain)?
+            };
             let digest = match auto::digest(&brain) {
                 Ok(d) => d,
                 Err(e) => {
@@ -1026,11 +1036,11 @@ pub fn run(cli: Cli) -> Result<()> {
                 }
             };
             if cli.json {
-                // The list alone as before; an object once automatic approval is in use.
-                if digest.is_empty() && config::auto_approve(&brain).is_none() {
-                    println!("{}", serde_json::to_string(&list)?);
+                // The list of pending proposals as ever; `--auto` prints the digest instead.
+                if only_auto {
+                    println!("{}", serde_json::to_string(&digest)?);
                 } else {
-                    println!("{}", json!({"pending": list, "auto_approved": digest}));
+                    println!("{}", serde_json::to_string(&list)?);
                 }
             } else {
                 for p in &list {

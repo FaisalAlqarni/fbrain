@@ -7,12 +7,18 @@ use crate::config::{self, AutoApprove, ModelCheck};
 use crate::note::{split_frontmatter, Note};
 use crate::onboard::llm::{Llm, Msg};
 use crate::onboard::redact;
-use crate::proposals::{self, Conflict, Op, Proposal, ProposalInput, Scan};
+use crate::proposals::{self, Op, Proposal, ProposalInput, Scan};
 use crate::review::{self, escape, escape_text, Decision};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
+
+/// The one answer for "a similar note needs the owner", whether the note is private, over the
+/// score limit or otherwise: it never says which.
+const SIMILAR: &str = "a similar note needs your review";
+const SECRET: &str = "looks like a secret or personal data";
 
 /// What `check` decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,10 +32,11 @@ pub enum Verdict {
 /// What the rules look at, gathered by the caller.
 pub struct Facts<'a> {
     pub input: &'a ProposalInput,
-    /// The similar notes `propose` listed, with their scores.
-    pub conflicts: &'a [Conflict],
     /// The scores come from the embedding model; false when it was not available.
     pub scored: bool,
+    /// The highest score of any other note, private ones included and whatever the conflict
+    /// threshold is. `None` when there is no other note.
+    pub top_score: Option<f32>,
     /// A private note is similar to the proposal (the proposal file does not list it).
     pub private_similar: bool,
     /// The target, a superseded note or a listed similar note is protected.
@@ -92,9 +99,28 @@ fn is(name: &str, want: &str) -> bool {
     name.eq_ignore_ascii_case(want)
 }
 
-/// The proposed body when it only appends to `current`: every line of `current` is kept, in
-/// order, and something follows. Only a difference in trailing newlines is ignored. Both texts
-/// use LF endings.
+/// `ME.md` or anything under `me/`.
+pub(crate) fn is_me_path(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    is(rel, "ME.md") || (parts.len() > 1 && is(parts[0], "me"))
+}
+
+/// Why a path always needs the owner, whatever the config says.
+pub(crate) fn path_reason(rel: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    let dirs = &parts[..parts.len().saturating_sub(1)];
+    if is_me_path(rel) {
+        Some("ME.md and me/ always need your review")
+    } else if dirs.iter().any(|d| is(d, "decisions")) {
+        Some("decisions/ always needs your review")
+    } else {
+        None
+    }
+}
+
+/// The text a proposed body adds to `current` when it only appends: every line of `current` is
+/// kept, in order, and something follows. Only a difference in trailing newlines is ignored.
+/// Both texts use LF endings.
 fn appended<'a>(current: &str, proposed: &'a str) -> Option<&'a str> {
     let cur = current.trim_end_matches('\n');
     let rest = proposed.strip_prefix(cur)?;
@@ -123,17 +149,8 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     if matches!(input.op, Op::Invalidate | Op::Supersede) {
         return manual("invalidate and supersede always need your review");
     }
-    let parts: Vec<&str> = input.target.split('/').collect();
-    let dirs = &parts[..parts.len().saturating_sub(1)];
-    if is(&input.target, "ME.md")
-        || parts
-            .first()
-            .is_some_and(|d| is(d, "me") && parts.len() > 1)
-    {
-        return manual("ME.md and me/ always need your review");
-    }
-    if dirs.iter().any(|d| is(d, "decisions")) {
-        return manual("decisions/ always needs your review");
+    if let Some(why) = path_reason(&input.target) {
+        return manual(why);
     }
     if input.extra.iter().any(|(k, _)| k == "private") {
         return manual("a proposal that sets private always needs your review");
@@ -151,9 +168,6 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     if f.protected || f.target.is_some_and(Note::is_protected) {
         return manual("it touches a protected note");
     }
-    if f.private_similar {
-        return manual("a similar note needs your review");
-    }
     rules.push("safe-target");
 
     // 1. op.
@@ -168,29 +182,34 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     }
     rules.push("path");
 
-    // 3. update only appends to a work log.
+    // 3. update only appends to a work log; what counts for the size is what is added.
     let body = body.replace("\r\n", "\n");
-    match (input.op, f.target) {
-        (Op::Add, None) => {}
+    let parts: Vec<&str> = input.target.split('/').collect();
+    let dirs = &parts[..parts.len().saturating_sub(1)];
+    let (added, what) = match (input.op, f.target) {
+        (Op::Add, None) => (body.len(), "the body"),
         (Op::Add, Some(_)) => return manual("the target already exists"),
         (Op::Update, None) => return manual("the target note is missing"),
         (Op::Update, Some(note)) => {
             if !dirs.iter().any(|d| is(d, "work-log")) {
                 return manual("an update is only approved for notes in a work-log folder");
             }
-            if appended(&note.body, &body).is_none() {
+            let Some(tail) = appended(&note.body, &body) else {
                 return manual("the update changes existing lines instead of appending");
-            }
+            };
             rules.push("append-only");
+            (tail.len(), "the appended text")
         }
         _ => unreachable!("invalidate and supersede returned above"),
-    }
+    };
 
-    // 4. size.
-    if input.body.len() > cfg.max_bytes {
+    // 4. size, and something to approve.
+    if body.trim().is_empty() {
+        return manual("the body is empty");
+    }
+    if added > cfg.max_bytes {
         return manual(format!(
-            "the body is {} bytes, over max_bytes {}",
-            input.body.len(),
+            "{what} is {added} bytes, over max_bytes {}",
             cfg.max_bytes
         ));
     }
@@ -202,34 +221,32 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     }
     rules.push("source");
 
-    // 6. similar notes.
+    // 6. similar notes: the best score of any note, not only those listed as conflicts.
     if !f.scored {
         return manual("similarity scores are not available (no model)");
     }
-    if let Some(top) = f
-        .conflicts
-        .iter()
-        .map(|c| c.score)
-        .max_by(|a, b| a.total_cmp(b))
+    // A score that is not a number never passes.
+    if f.top_score
+        .is_some_and(|top| top.is_nan() || top > cfg.max_conflict_score)
     {
-        // A score that is not a number never passes.
-        if top.is_nan() || top > cfg.max_conflict_score {
-            return manual(format!(
-                "a similar note scores {top:.2}, over max_conflict_score {:.2}",
-                cfg.max_conflict_score
-            ));
-        }
+        return manual(SIMILAR);
     }
     rules.push("similarity");
 
     // 7. secrets and personal data.
-    if [&input.body, &input.rationale, &input.source]
+    if [&body, &input.rationale, &input.source, &input.target]
         .iter()
         .any(|t| redact(t) != **t)
     {
-        return manual("it looks like it holds a secret or personal data");
+        return manual(SECRET);
     }
     rules.push("no-secrets");
+
+    // 8. A private note that is similar: last, and the same words as the score rule, so that
+    // the answer is the same as for any other similar note.
+    if f.private_similar {
+        return manual(SIMILAR);
+    }
 
     Verdict::Auto { rules }
 }
@@ -280,7 +297,7 @@ fn kept(reason: impl Into<String>) -> Outcome {
 
 /// Runs automatic approval for a proposal `propose` just wrote. `None` when `[auto_approve]` is
 /// absent or off. Any error leaves the proposal in the inbox and is the reason given.
-pub fn on_propose(brain: &Brain, p: &Proposal, scan: Scan) -> Option<Outcome> {
+pub fn on_propose(brain: &Brain, p: &Proposal, scan: &Scan) -> Option<Outcome> {
     let cfg = config::auto_approve(brain)?;
     Some(match decide(brain, cfg, p, scan) {
         Ok(o) => o,
@@ -291,23 +308,93 @@ pub fn on_propose(brain: &Brain, p: &Proposal, scan: Scan) -> Option<Outcome> {
     })
 }
 
-fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: Scan) -> Result<Outcome> {
+fn read_bytes(path: &std::path::Path) -> Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// Whether the proposal file is exactly what `propose` wrote.
+fn file_is_as_written(brain: &Brain, p: &Proposal, scan: &Scan) -> bool {
+    read_bytes(&brain.path.join(&p.rel_path))
+        .ok()
+        .flatten()
+        .is_some_and(|b| b == scan.written.as_bytes())
+}
+
+/// A reason to keep the proposal when the target, or a folder above it, is a symlink, or when
+/// the path it really points to is one that always needs the owner.
+fn unsafe_path(brain: &Brain, rel: &str) -> Result<Option<String>> {
+    let root = brain.path.canonicalize()?;
+    let mut cur = brain.path.clone();
+    let mut real = root.clone();
+    let mut resolved: Vec<String> = Vec::new();
+    for (n, comp) in rel.split('/').enumerate() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Ok(Some(
+                    "the target or a folder above it is a symlink".to_string(),
+                ))
+            }
+            Ok(_) => {
+                real = cur.canonicalize()?;
+                resolved.clear();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                resolved.extend(rel.split('/').skip(n).map(str::to_string));
+                break;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let Ok(inside) = real.strip_prefix(&root) else {
+        return Ok(Some("the target resolves outside the brain".to_string()));
+    };
+    let mut parts: Vec<String> = inside
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.extend(resolved);
+    Ok(path_reason(&parts.join("/")).map(str::to_string))
+}
+
+fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: &Scan) -> Result<Outcome> {
     // Without git there is no commit to undo and no digest.
     if brain.git_unavailable()?.is_some() {
         return Ok(kept(
             "the brain is not a git repository, so a change could not be undone",
         ));
     }
+    // What is checked is what propose wrote; the file may have been touched since.
+    let changed = "the proposal file changed after it was written";
+    if !file_is_as_written(brain, p, scan) {
+        return Ok(kept(changed));
+    }
     let rel = proposals::note_target(brain, &p.input.target, "target")?;
-    let target = if brain.path.join(&rel).is_file() {
-        Some(proposals::note_at(brain, &rel)?)
-    } else {
-        None
+    if let Some(why) = unsafe_path(brain, &rel)? {
+        return Ok(kept(why));
+    }
+    let abs = brain.path.join(&rel);
+    let before = read_bytes(&abs)?;
+    let target = match &before {
+        Some(b) => Some(Note::parse(&rel, &String::from_utf8(b.clone())?)),
+        None => None,
     };
+    if before.is_some()
+        && !brain
+            .git_run(&["status", "--porcelain"], std::slice::from_ref(&rel))?
+            .trim()
+            .is_empty()
+    {
+        return Ok(kept("the target note has uncommitted changes"));
+    }
     let facts = Facts {
         input: &p.input,
-        conflicts: &p.conflicts,
         scored: scan.scored,
+        top_score: scan.top_score,
         private_similar: scan.private_similar,
         protected: p.conflicts_protected,
         target: target.as_ref(),
@@ -321,8 +408,13 @@ fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: Scan) -> Result<
         Err(why) => return Ok(kept(why)),
     };
 
+    // One approval at a time per brain, so two proposes do not fight over git's index.
+    let _lock = lock(brain)?;
+    if !file_is_as_written(brain, p, scan) || read_bytes(&abs)? != before {
+        return Ok(kept(changed));
+    }
     // The proposal goes into history first, so that undoing the approval commit puts the file
-    // back in the inbox.
+    // back in the inbox. What was committed must be what was checked.
     let file = p.rel_path.clone();
     let paths = std::slice::from_ref(&file);
     brain
@@ -333,16 +425,122 @@ fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: Scan) -> Result<
         let _ = brain.git_unstage(&file);
         return Err(e.context("could not commit the proposal"));
     }
+    let committed = brain.git_run(&["show", &format!("HEAD:{file}")], &[])?;
+    if committed != scan.written {
+        return Ok(kept(changed));
+    }
     let trailers = vec![
         format!("{AUTO}: rules={}; model={model}", rules.join(",")),
         format!("{PROPOSER}: {}", trailer_value(&p.input.proposed_by)),
     ];
-    let applied = review::apply_with(brain, &p.id, Decision::Approve { force: false }, &trailers)?;
-    Ok(Outcome::Approved {
-        commit: applied.commit,
-        rules,
-        model,
-    })
+    let made = missing_dirs(brain, &rel);
+    match review::apply_loaded(brain, p, Decision::Approve { force: false }, &trailers) {
+        Ok(applied) => Ok(Outcome::Approved {
+            commit: applied.commit,
+            rules,
+            model,
+        }),
+        // The commit exists: it is an approval, only the proposal file was left behind.
+        Err(e)
+            if e.downcast_ref::<review::Incomplete>()
+                .is_some_and(|i| i.commit.is_some()) =>
+        {
+            let commit = e
+                .downcast_ref::<review::Incomplete>()
+                .and_then(|i| i.commit.clone());
+            Ok(Outcome::Approved {
+                commit,
+                rules,
+                model,
+            })
+        }
+        Err(e) => {
+            let undone = rollback(brain, &file, &rel, &before, &made);
+            let mut why = format!("{e:#}");
+            if let Err(r) = undone {
+                why.push_str(&format!("; could not restore everything: {r:#}"));
+            }
+            Err(anyhow::anyhow!(why))
+        }
+    }
+}
+
+/// The folders above `rel` that do not exist yet.
+fn missing_dirs(brain: &Brain, rel: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut cur = brain.path.clone();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for comp in &parts[..parts.len().saturating_sub(1)] {
+        cur.push(comp);
+        if !cur.exists() {
+            dirs.push(cur.clone());
+        }
+    }
+    dirs
+}
+
+/// After a failed approval: the note as it was, nothing staged, the proposal file as committed.
+fn rollback(
+    brain: &Brain,
+    proposal: &str,
+    rel: &str,
+    before: &Option<Vec<u8>>,
+    made: &[PathBuf],
+) -> Result<()> {
+    for path in [rel, proposal] {
+        let _ = brain.git_run(&["reset", "-q", "HEAD"], &[path.to_string()]);
+    }
+    let abs = brain.path.join(rel);
+    match before {
+        Some(bytes) => {
+            std::fs::write(&abs, bytes).with_context(|| format!("cannot put {rel} back"))?
+        }
+        None => match std::fs::remove_file(&abs) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("cannot remove {rel}")),
+        },
+    }
+    brain.git_run(&["checkout", "HEAD"], &[proposal.to_string()])?;
+    for dir in made.iter().rev() {
+        // Left in place when something else was put in it meanwhile.
+        let _ = std::fs::remove_dir(dir);
+    }
+    let left = brain.git_run(
+        &["status", "--porcelain"],
+        &[rel.to_string(), proposal.to_string()],
+    )?;
+    if !left.trim().is_empty() {
+        bail!("git status still shows {}", escape(left.trim()));
+    }
+    Ok(())
+}
+
+/// A key for this brain in the cache folder.
+fn brain_key(brain: &Brain) -> String {
+    use sha2::{Digest, Sha256};
+    let root = brain
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| brain.path.clone());
+    let hash = Sha256::digest(root.to_string_lossy().as_bytes());
+    hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Waits for the one lock of this brain's automatic approvals; released when dropped.
+fn lock(brain: &Brain) -> Result<fd_lock::RwLockWriteGuard<'static, std::fs::File>> {
+    let dir = config::cache_dir()?;
+    std::fs::create_dir_all(&dir)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(format!("auto-{}.lock", brain_key(brain))))
+        .context("cannot open the approval lock")?;
+    // One small allocation per process that approves something; it lives until the process ends.
+    let lock: &'static mut fd_lock::RwLock<std::fs::File> =
+        Box::leak(Box::new(fd_lock::RwLock::new(file)));
+    lock.write().context("cannot take the approval lock")
 }
 
 const MODEL_SYSTEM: &str =
@@ -403,6 +601,8 @@ fn model_check(
     }
     let llm = match Llm::from_config() {
         Ok(None) => return Ok("none".into()),
+        // A model that is not on this machine is used only when the owner allowed it.
+        Ok(Some(l)) if !l.local && !cfg.allow_remote => return Ok("none".into()),
         Ok(Some(l)) => l,
         Err(e) => {
             return Err(format!(
@@ -411,17 +611,16 @@ fn model_check(
             ))
         }
     };
-    // No private note is similar (a rule checked it), so every note listed may be shown.
+    // No private note is similar (a rule checked it) and ME.md and me/ are never shown.
     let mut similar = String::new();
-    for (n, c) in p.conflicts.iter().enumerate() {
+    for c in p.conflicts.iter().filter(|c| !is_me_path(&c.rel_path)) {
         let note = proposals::note_at(brain, &c.rel_path)
             .map_err(|_| "the model check could not read a similar note".to_string())?;
         if note.is_private() {
-            return Err("a similar note needs your review".into());
+            return Err(SIMILAR.into());
         }
         similar.push_str(&format!(
-            "--- similar note {}: {} (score {:.2})\n{}\n",
-            n + 1,
+            "--- similar note: {} (score {:.2})\n{}\n",
             escape(&c.rel_path),
             c.score,
             cut(&note.body, SHOW_SIMILAR)
@@ -490,6 +689,15 @@ struct Commit {
     trailers: Vec<(String, String)>,
 }
 
+impl Commit {
+    fn trailer(&self, key: &str) -> Option<&str> {
+        self.trailers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
 /// The `Key: value` lines of the last paragraph of a commit message that has a subject and
 /// nothing but such lines there; empty when the message has no trailer block.
 fn trailers(msg: &str) -> Vec<(String, String)> {
@@ -537,7 +745,7 @@ fn commits(brain: &Brain) -> Result<Vec<Commit>> {
     Ok(list)
 }
 
-/// A commit of ours that is not undone, with the values its trailer holds.
+/// A commit that says it is an automatic approval, with the values its trailer and subject hold.
 struct Auto {
     sha: String,
     at: i64,
@@ -547,19 +755,12 @@ struct Auto {
     model: String,
 }
 
-/// Every auto-approved change in the log, newest first, minus the ones an undo commit names.
-fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<String>)> {
+/// Every commit that says it is an automatic approval, newest first, and all commits of ours.
+fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<Commit>)> {
     let all = commits(brain)?;
-    let value = |c: &Commit, key: &str| {
-        c.trailers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(key))
-            .map(|(_, v)| v.clone())
-    };
-    let undone: Vec<String> = all.iter().filter_map(|c| value(c, UNDO)).collect();
     let mut out = Vec::new();
     for c in &all {
-        let Some(t) = value(c, AUTO) else { continue };
+        let Some(t) = c.trailer(AUTO) else { continue };
         // `fbrain: <verb> <path> (<id>)`
         let Some((head, id)) = c
             .subject
@@ -587,7 +788,143 @@ fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<String>)> {
             model,
         });
     }
-    Ok((out, undone))
+    Ok((out, all))
+}
+
+/// What a commit changed, as the lines it added and removed per file (no context lines).
+/// The lines a commit added and removed.
+type Lines = (Vec<String>, Vec<String>);
+
+fn line_changes(brain: &Brain, sha: &str) -> Result<BTreeMap<String, Lines>> {
+    let out = brain.git_run(
+        &[
+            "diff-tree",
+            "-r",
+            "-p",
+            "-U0",
+            "--no-renames",
+            "--no-commit-id",
+            "--root",
+            "--no-color",
+            "--no-ext-diff",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            sha,
+        ],
+        &[],
+    )?;
+    let mut files: BTreeMap<String, Lines> = BTreeMap::new();
+    let (mut key, mut in_hunk) = (String::new(), false);
+    for line in out.lines() {
+        if line.starts_with("diff --git ") {
+            key = line.to_string();
+            in_hunk = false;
+            files.entry(key.clone()).or_default();
+        } else if line.starts_with("@@") {
+            in_hunk = true;
+        } else if in_hunk {
+            let entry = files.entry(key.clone()).or_default();
+            if let Some(l) = line.strip_prefix('+') {
+                entry.0.push(l.to_string());
+            } else if let Some(l) = line.strip_prefix('-') {
+                entry.1.push(l.to_string());
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Whether commit `undo` is the exact inverse of commit `done`: the same files, and every line
+/// one added the other removed, in order.
+fn is_inverse(brain: &Brain, undo: &str, done: &str) -> bool {
+    let (Ok(u), Ok(d)) = (line_changes(brain, undo), line_changes(brain, done)) else {
+        return false;
+    };
+    !d.is_empty()
+        && u.len() == d.len()
+        && d.iter()
+            .all(|(k, (add, del))| u.get(k).is_some_and(|(ua, ud)| ua == del && ud == add))
+}
+
+/// Whether `a` was undone by a commit that really reverts it, not only one that says so.
+fn is_undone(brain: &Brain, a: &Auto, all: &[Commit]) -> bool {
+    let subject = format!("undo {}", escape(&a.id));
+    all.iter().any(|c| {
+        c.trailer(UNDO) == Some(a.sha.as_str())
+            && c.subject == subject
+            && is_inverse(brain, &c.sha, &a.sha)
+    })
+}
+
+fn plausible_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.starts_with('.')
+        && !id.contains(['/', '\\', ':'])
+        && !id.chars().any(char::is_control)
+}
+
+/// Whether a commit that says it is the automatic approval of proposal `a.id` is one: its parent
+/// is the commit of that proposal, it deletes the proposal file and changes the one note the
+/// proposal names, and that note is still one automatic approval may touch. A trailer alone, which
+/// anyone who can commit can write, is not enough.
+fn is_genuine(brain: &Brain, a: &Auto) -> bool {
+    let run = |args: &[&str]| brain.git_run(args, &[]).ok();
+    let g = || -> Option<bool> {
+        if !plausible_id(&a.id)
+            || run(&["rev-parse", "--verify", "-q", &format!("{}^2", a.sha)]).is_some()
+        {
+            return Some(false);
+        }
+        let parent = run(&["rev-parse", &format!("{}^", a.sha)])?
+            .trim()
+            .to_string();
+        if run(&["log", "-1", "--format=%s", &parent])?.trim_end()
+            != format!("fbrain: propose {}", escape(&a.id))
+        {
+            return Some(false);
+        }
+        let file = format!("inbox/{}.md", a.id);
+        let proposal =
+            proposals::parse_text(&a.id, &run(&["show", &format!("{parent}:{file}")])?).ok()?;
+        let target = &proposal.input.target;
+        if !matches!(proposal.input.op, Op::Add | Op::Update)
+            || *target == file
+            || escape(target) != a.path
+            || path_reason(target).is_some()
+        {
+            return Some(false);
+        }
+        if let Some(cfg) = brain.config.auto_approve.as_ref() {
+            if !cfg.paths.iter().any(|g| glob_match(g, target)) {
+                return Some(false);
+            }
+        }
+        let names = run(&[
+            "diff-tree",
+            "-r",
+            "--no-commit-id",
+            "--name-status",
+            "--no-renames",
+            "-z",
+            &a.sha,
+        ])?;
+        let mut t = names.split('\0').filter(|s| !s.is_empty());
+        let mut seen: Vec<(String, String)> = Vec::new();
+        while let (Some(status), Some(path)) = (t.next(), t.next()) {
+            seen.push((status.to_string(), path.to_string()));
+        }
+        seen.sort();
+        let note_status = seen
+            .iter()
+            .find(|(_, p)| p == target)
+            .map(|(s, _)| s.as_str());
+        Some(
+            seen.len() == 2
+                && seen.contains(&("D".to_string(), file))
+                && matches!(note_status, Some("A" | "M")),
+        )
+    };
+    g().unwrap_or(false)
 }
 
 fn now_secs() -> i64 {
@@ -604,13 +941,14 @@ pub fn digest(brain: &Brain) -> Result<Vec<Entry>> {
     }
     let window = i64::from(config::undo_days(brain)) * 86400;
     let (now, seen) = (now_secs(), last_seen(brain));
-    let (list, undone) = auto_commits(brain)?;
+    let (list, all) = auto_commits(brain)?;
     Ok(list
         .into_iter()
-        .filter(|a| !undone.contains(&a.sha))
-        .filter_map(|a| {
+        .filter(|a| window - (now - a.at) > 0)
+        .filter(|a| is_genuine(brain, a) && !is_undone(brain, a, &all))
+        .map(|a| {
             let left = window - (now - a.at);
-            (left > 0).then(|| Entry {
+            Entry {
                 new: seen.is_none_or(|s| a.at > s),
                 days_left: (left + 86399) / 86400,
                 id: a.id,
@@ -619,21 +957,16 @@ pub fn digest(brain: &Brain) -> Result<Vec<Entry>> {
                 model: a.model,
                 sha: a.sha,
                 committed_at: a.at,
-            })
+            }
         })
         .collect())
 }
 
 /// Where the time of the owner's last `fbrain inbox` is kept: the cache folder, not the brain.
 fn seen_file(brain: &Brain) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-    let root = brain
-        .path
-        .canonicalize()
-        .unwrap_or_else(|_| brain.path.clone());
-    let hash = Sha256::digest(root.to_string_lossy().as_bytes());
-    let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Ok(config::cache_dir()?.join("inbox-seen").join(name))
+    Ok(config::cache_dir()?
+        .join("inbox-seen")
+        .join(brain_key(brain)))
 }
 
 /// Seconds since the epoch when the owner last viewed the inbox, if they did.
@@ -669,11 +1002,11 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
     brain
         .git_unavailable()?
         .map_or(Ok(()), |why| bail!("undo needs git: {why}"))?;
-    let (list, undone) = auto_commits(brain)?;
-    let Some(found) = list.iter().find(|a| a.id == id) else {
+    let (list, all) = auto_commits(brain)?;
+    let Some(found) = list.iter().find(|a| a.id == id && is_genuine(brain, a)) else {
         bail!("no auto-approved change for proposal {}", escape(id));
     };
-    if undone.contains(&found.sha) {
+    if is_undone(brain, found, &all) {
         bail!("{} was already undone", escape(id));
     }
     let days = config::undo_days(brain);
@@ -722,19 +1055,55 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
         );
     }
     if let Err(e) = brain.git_run(&["revert", "--no-commit", &sha], &[]) {
-        put_back(brain, &paths)?;
+        abandon(brain, &paths)?;
         bail!(
             "cannot undo {}: a later change to the same notes does not revert cleanly ({}); nothing was changed",
             escape(id),
-            escape_text(&format!("{e:#}")).lines().next().unwrap_or_default()
+            escape_text(&format!("{e:#}"))
+                .lines()
+                .next()
+                .unwrap_or_default()
         );
     }
     let trailer = [format!("{UNDO}: {sha}")];
     match brain.git_commit_trailers(&format!("undo {}", escape(id)), &trailer, &paths) {
-        Ok(new) => Ok(new),
+        Ok(new) => {
+            clear_revert_state(brain);
+            Ok(new)
+        }
         Err(e) => {
-            put_back(brain, &paths)?;
+            abandon(brain, &paths)?;
             Err(e.context(format!("cannot undo {}; nothing was changed", escape(id))))
+        }
+    }
+}
+
+/// Gives up a revert that was started with `--no-commit`: nothing in progress is left in `.git`,
+/// and the files are as they were.
+fn abandon(brain: &Brain, paths: &[String]) -> Result<()> {
+    let _ = brain.git_run(&["revert", "--quit"], &[]);
+    let put = put_back(brain, paths);
+    clear_revert_state(brain);
+    put
+}
+
+/// Removes what a revert leaves in `.git` while it is in progress.
+fn clear_revert_state(brain: &Brain) {
+    for name in [
+        "REVERT_HEAD",
+        "MERGE_MSG",
+        "MERGE_MODE",
+        "AUTO_MERGE",
+        "sequencer",
+    ] {
+        let Ok(rel) = brain.git_run(&["rev-parse", "--git-path", name], &[]) else {
+            continue;
+        };
+        let path = brain.path.join(rel.trim());
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }
@@ -796,8 +1165,8 @@ mod tests {
     fn facts<'a>(input: &'a ProposalInput, target: Option<&'a Note>) -> Facts<'a> {
         Facts {
             input,
-            conflicts: &[],
             scored: true,
+            top_score: None,
             private_similar: false,
             protected: false,
             target,
@@ -808,14 +1177,6 @@ mod tests {
         match v {
             Verdict::Manual { reason } => reason,
             Verdict::Auto { rules } => panic!("expected manual, got auto {rules:?}"),
-        }
-    }
-
-    fn conflict(score: f32) -> Conflict {
-        Conflict {
-            rel_path: "projects/a/other.md".into(),
-            score,
-            protected: false,
         }
     }
 
@@ -1009,20 +1370,22 @@ mod tests {
 
     #[test]
     fn rule_6_similar_notes_over_the_score_or_without_scores_are_manual() {
-        let i = input(Op::Add, LOG, "x\n");
-        let at = [conflict(0.75), conflict(0.6)];
-        let mut f = facts(&i, None);
-        f.conflicts = &at;
-        assert!(matches!(check(&cfg(), &f), Verdict::Auto { .. }));
-        let over = [conflict(0.6), conflict(0.76)];
-        f.conflicts = &over;
-        assert_eq!(
-            reason(check(&cfg(), &f)),
-            "a similar note scores 0.76, over max_conflict_score 0.75"
+        let i = input(
+            Op::Add,
+            LOG,
+            "x
+",
         );
-        let nan = [conflict(f32::NAN)];
-        f.conflicts = &nan;
-        assert!(matches!(check(&cfg(), &f), Verdict::Manual { .. }));
+        let mut f = facts(&i, None);
+        // The best score of any note counts, and equal to the limit passes.
+        f.top_score = Some(0.75);
+        assert!(matches!(check(&cfg(), &f), Verdict::Auto { .. }));
+        f.top_score = Some(0.76);
+        assert_eq!(reason(check(&cfg(), &f)), SIMILAR);
+        f.top_score = Some(f32::NAN);
+        assert_eq!(reason(check(&cfg(), &f)), SIMILAR);
+        f.top_score = None;
+        assert!(matches!(check(&cfg(), &f), Verdict::Auto { .. }));
         let mut unscored = facts(&i, None);
         unscored.scored = false;
         assert_eq!(
@@ -1035,7 +1398,7 @@ mod tests {
     fn rule_7_secrets_in_the_body_rationale_or_source_are_manual() {
         let key = format!("sk-ant-{}", "a".repeat(20));
         let mut i = input(Op::Add, LOG, &format!("the key is {key}\n"));
-        let why = "it looks like it holds a secret or personal data";
+        let why = SECRET;
         assert_eq!(reason(check(&cfg(), &facts(&i, None))), why);
         i.body = "fine\n".into();
         i.rationale = "password: hunter2".into();
@@ -1129,6 +1492,82 @@ mod tests {
         let r = reason(check(&wide, &f));
         assert_eq!(r, "a similar note needs your review");
         assert!(!r.contains("private"));
+    }
+
+    #[test]
+    fn a_private_similar_note_is_judged_last_and_gives_the_score_rules_reason() {
+        let mut i = input(Op::Add, "projects/a/ideas.md", "x\n");
+        let mut f = facts(&i, None);
+        f.private_similar = true;
+        // Another rule that fails answers first, so the answer does not depend on the private note.
+        assert_eq!(reason(check(&cfg(), &f)), "the target is not in paths");
+        i.target = LOG.into();
+        i.source = String::new();
+        let mut f = facts(&i, None);
+        f.private_similar = true;
+        assert_eq!(reason(check(&cfg(), &f)), "the proposal has no source");
+        i.source = "s".into();
+        i.body = format!("key sk-ant-{}\n", "a".repeat(20));
+        let mut f = facts(&i, None);
+        f.private_similar = true;
+        assert_eq!(reason(check(&cfg(), &f)), SECRET);
+        // All else passing, it is the very same words as a note over the score limit.
+        i.body = "x\n".into();
+        let mut private = facts(&i, None);
+        private.private_similar = true;
+        let mut over = facts(&i, None);
+        over.top_score = Some(0.9);
+        assert_eq!(
+            reason(check(&cfg(), &private)),
+            reason(check(&cfg(), &over))
+        );
+    }
+
+    #[test]
+    fn an_update_counts_only_the_appended_text_against_max_bytes() {
+        let small = AutoApprove {
+            max_bytes: 100,
+            ..cfg()
+        };
+        let long = "- a line that is quite long.\n".repeat(20);
+        let old = note(LOG, &long);
+        let ok = input(Op::Update, LOG, &format!("{long}- one more.\n"));
+        assert!(ok.body.len() > 100);
+        match check(&small, &facts(&ok, Some(&old))) {
+            Verdict::Auto { .. } => {}
+            v => panic!("{v:?}"),
+        }
+        let big = input(
+            Op::Update,
+            LOG,
+            &format!("{long}{}", "- appended entry.\n".repeat(10)),
+        );
+        assert_eq!(
+            reason(check(&small, &facts(&big, Some(&old)))),
+            "the appended text is 180 bytes, over max_bytes 100"
+        );
+        // An add still counts the whole body.
+        let add = input(Op::Add, LOG, &long);
+        assert!(reason(check(&small, &facts(&add, None)))
+            .starts_with(&format!("the body is {} bytes", long.len())));
+    }
+
+    #[test]
+    fn an_empty_or_blank_body_is_manual() {
+        for body in ["", " \n\t\n", "\r\n"] {
+            let i = input(Op::Add, LOG, body);
+            assert_eq!(reason(check(&cfg(), &facts(&i, None))), "the body is empty");
+        }
+    }
+
+    #[test]
+    fn path_rules_ignore_case_and_name_the_folder() {
+        assert!(path_reason("ME.md").is_some() && path_reason("me.md").is_some());
+        assert!(path_reason("Me/x.md").is_some() && path_reason("me/a/b.md").is_some());
+        assert!(path_reason("projects/a/DECISIONS/x.md").is_some());
+        assert!(path_reason("projects/me/x.md").is_none());
+        assert!(path_reason("projects/a/decisions.md").is_none());
+        assert!(is_me_path("ME.md") && is_me_path("me/x.md") && !is_me_path("memo/x.md"));
     }
 
     #[test]

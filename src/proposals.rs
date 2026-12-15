@@ -320,10 +320,15 @@ fn embed_via_server(
 }
 
 /// What `propose` learned that the proposal file does not store; automatic approval needs it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Scan {
     /// The listed scores are cosines from the embedding model, not keyword overlaps.
     pub scored: bool,
+    /// The highest cosine of any other note (private ones too), before the conflict threshold
+    /// filter. `None` without scores, or when the brain has no other note.
+    pub top_score: Option<f32>,
+    /// The exact text `propose` wrote to the proposal file.
+    pub written: String,
     /// A note the surface may not see is similar to the proposal. Only computed with scores.
     pub private_similar: bool,
 }
@@ -362,8 +367,18 @@ fn conflicts(
         && list(Surface::Private, usize::MAX)?
             .iter()
             .any(|c| note_at(brain, &c.rel_path).map_or(true, |n| n.is_private()));
+    let top_score = match &vec {
+        Some(v) => embed::cosine_top(index, v, usize::MAX, Some(target))?
+            .into_iter()
+            .filter(|(rel, _)| is_candidate(rel, target))
+            .map(|(_, s)| s)
+            .max_by(f32::total_cmp),
+        None => None,
+    };
     let scan = Scan {
         scored: vec.is_some(),
+        top_score,
+        written: String::new(),
         private_similar,
     };
     Ok((shown, scan))
@@ -483,7 +498,7 @@ fn propose_scanned_with(
         }
     }
     let input = check(brain, input)?;
-    let (conflicts, scan) = conflicts(
+    let (conflicts, mut scan) = conflicts(
         brain,
         index,
         &input.target,
@@ -531,6 +546,7 @@ fn propose_scanned_with(
         serde_norway::to_string(&fm)?,
         fm.input.body
     );
+    scan.written.clone_from(&content);
     let base = format!("{}-{}", timestamp(), slug(&fm.input.target));
     for n in 1.. {
         let id = if n == 1 {
@@ -640,6 +656,11 @@ fn valid_id(id: &str) -> bool {
         && !id.starts_with('.')
         && !id.contains(['/', '\\', ':'])
         && !id.chars().any(char::is_control)
+}
+
+/// A proposal file read as text (an inbox file, or one committed earlier).
+pub(crate) fn parse_text(id: &str, raw: &str) -> std::result::Result<Proposal, String> {
+    parse(id.to_string(), raw)
 }
 
 fn parse(id: String, raw: &str) -> std::result::Result<Proposal, String> {

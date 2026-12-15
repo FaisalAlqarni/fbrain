@@ -864,13 +864,35 @@ pub fn apply_with(
         }
         Err(e) => return Err(e),
     };
+    apply_proposal(brain, &p, decision, trailers, git_off)
+}
+
+/// `apply` for a proposal already in hand: the file in `inbox/` is not read again, so what was
+/// checked is exactly what is applied (the file is still removed, and must match the index).
+pub fn apply_loaded(
+    brain: &Brain,
+    p: &Proposal,
+    decision: Decision,
+    trailers: &[String],
+) -> Result<Applied> {
+    let git_off = brain.git_unavailable()?;
+    apply_proposal(brain, p, decision, trailers, git_off)
+}
+
+fn apply_proposal(
+    brain: &Brain,
+    p: &Proposal,
+    decision: Decision,
+    trailers: &[String],
+    git_off: Option<String>,
+) -> Result<Applied> {
     let (verb, label, writes) = if matches!(decision, Decision::Reject) {
         ("reject".to_string(), escape(&p.input.target), Vec::new())
     } else {
         let c = clock();
-        let (plan, force) = plan(brain, &p, &decision, &c)?;
+        let (plan, force) = plan(brain, p, &decision, &c)?;
         if !force {
-            if let Some(rel) = first_protected(brain, &p, &plan.guard)? {
+            if let Some(rel) = first_protected(brain, p, &plan.guard)? {
                 return Err(Protected(rel).into());
             }
         }
@@ -883,7 +905,7 @@ pub fn apply_with(
     let changed: Vec<String> = writes.into_iter().map(|(rel, _)| rel).collect();
     record(
         brain,
-        &p,
+        p,
         &format!("fbrain: {verb} {label} ({})", p.id),
         trailers,
         &changed,

@@ -121,6 +121,8 @@ pub struct AutoApprove {
     pub max_bytes: usize,
     pub undo_days: u32,
     pub model_check: ModelCheck,
+    /// Let the model check use an `[llm]` endpoint that is not on this machine.
+    pub allow_remote: bool,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +136,7 @@ struct RawAutoApprove {
     max_bytes: Option<usize>,
     undo_days: Option<u32>,
     model_check: Option<String>,
+    allow_remote: Option<bool>,
 }
 
 impl Default for AutoApprove {
@@ -148,7 +151,8 @@ impl Default for AutoApprove {
             max_conflict_score: 0.75,
             max_bytes: 8000,
             undo_days: 7,
-            model_check: ModelCheck::IfConfigured,
+            model_check: ModelCheck::Off,
+            allow_remote: false,
         }
     }
 }
@@ -219,7 +223,8 @@ impl TryFrom<RawAutoApprove> for AutoApprove {
             return Err("undo_days must be between 1 and 365".into());
         }
         let model_check = match raw.model_check.as_deref() {
-            None | Some("if-configured") => ModelCheck::IfConfigured,
+            None => d.model_check,
+            Some("if-configured") => ModelCheck::IfConfigured,
             Some("off") => ModelCheck::Off,
             Some(_) => return Err("model_check: use \"if-configured\" or \"off\"".into()),
         };
@@ -231,6 +236,7 @@ impl TryFrom<RawAutoApprove> for AutoApprove {
             max_bytes,
             undo_days,
             model_check,
+            allow_remote: raw.allow_remote.unwrap_or(false),
         })
     }
 }
@@ -673,14 +679,15 @@ mod tests {
         assert_eq!(c.max_conflict_score, 0.75);
         assert_eq!(c.max_bytes, 8000);
         assert_eq!(c.undo_days, 7);
-        assert_eq!(c.model_check, ModelCheck::IfConfigured);
+        assert_eq!(c.model_check, ModelCheck::Off);
+        assert!(!c.allow_remote);
     }
 
     #[test]
     fn every_auto_approve_key_is_read() {
         let c = auto(
             "[auto_approve]\nenabled = true\nops = [\"add\"]\npaths = [\"a/**\", \"b/*.md\"]\n\
-             max_conflict_score = 0.5\nmax_bytes = 100\nundo_days = 3\nmodel_check = \"off\"\n",
+             max_conflict_score = 0.5\nmax_bytes = 100\nundo_days = 3\nmodel_check = \"if-configured\"\nallow_remote = true\n",
         )
         .unwrap()
         .auto_approve
@@ -695,8 +702,9 @@ mod tests {
                 c.undo_days,
                 c.model_check
             ),
-            (0.5, 100, 3, ModelCheck::Off)
+            (0.5, 100, 3, ModelCheck::IfConfigured)
         );
+        assert!(c.allow_remote);
     }
 
     #[test]
