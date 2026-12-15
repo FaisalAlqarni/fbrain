@@ -186,8 +186,8 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     let body = body.replace("\r\n", "\n");
     let parts: Vec<&str> = input.target.split('/').collect();
     let dirs = &parts[..parts.len().saturating_sub(1)];
-    let (added, what) = match (input.op, f.target) {
-        (Op::Add, None) => (body.len(), "the body"),
+    let (added, what, fresh) = match (input.op, f.target) {
+        (Op::Add, None) => (body.len(), "the body", body.as_str()),
         (Op::Add, Some(_)) => return manual("the target already exists"),
         (Op::Update, None) => return manual("the target note is missing"),
         (Op::Update, Some(note)) => {
@@ -198,7 +198,7 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
                 return manual("the update changes existing lines instead of appending");
             };
             rules.push("append-only");
-            (tail.len(), "the appended text")
+            (tail.len(), "the appended text", tail)
         }
         _ => unreachable!("invalidate and supersede returned above"),
     };
@@ -234,7 +234,8 @@ pub fn check(cfg: &AutoApprove, f: &Facts) -> Verdict {
     rules.push("similarity");
 
     // 7. secrets and personal data.
-    if [&body, &input.rationale, &input.source, &input.target]
+    // Only what the proposal adds: an old note is not judged again.
+    if [fresh, &input.rationale, &input.source, &input.target]
         .iter()
         .any(|t| redact(t) != **t)
     {
@@ -409,7 +410,9 @@ fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: &Scan) -> Result
     };
 
     // One approval at a time per brain, so two proposes do not fight over git's index.
-    let _lock = lock(brain)?;
+    let Some(_lock) = lock(brain)? else {
+        return Ok(kept("another approval is running"));
+    };
     if !file_is_as_written(brain, p, scan) || read_bytes(&abs)? != before {
         return Ok(kept(changed));
     }
@@ -527,20 +530,39 @@ fn brain_key(brain: &Brain) -> String {
     hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Waits for the one lock of this brain's automatic approvals; released when dropped.
-fn lock(brain: &Brain) -> Result<fd_lock::RwLockWriteGuard<'static, std::fs::File>> {
+/// Takes the one lock of this brain's automatic approvals, trying for 10 seconds (the
+/// `FBRAIN_TEST_AUTO_LOCK_WAIT_MS` knob changes that); `None` when another approval still holds it.
+/// Released when dropped.
+fn lock(brain: &Brain) -> Result<Option<fd_lock::RwLockWriteGuard<'static, std::fs::File>>> {
     let dir = config::cache_dir()?;
     std::fs::create_dir_all(&dir)?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("auto-{}.lock", brain_key(brain))))
-        .context("cannot open the approval lock")?;
-    // One small allocation per process that approves something; it lives until the process ends.
-    let lock: &'static mut fd_lock::RwLock<std::fs::File> =
-        Box::leak(Box::new(fd_lock::RwLock::new(file)));
-    lock.write().context("cannot take the approval lock")
+    let path = dir.join(format!("auto-{}.lock", brain_key(brain)));
+    let wait = std::env::var("FBRAIN_TEST_AUTO_LOCK_WAIT_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(Duration::from_secs(10), Duration::from_millis);
+    let started = std::time::Instant::now();
+    loop {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .context("cannot open the approval lock")?;
+        // A small allocation that lives until the process ends, so the guard can too.
+        let lock: &'static mut fd_lock::RwLock<std::fs::File> =
+            Box::leak(Box::new(fd_lock::RwLock::new(file)));
+        match lock.try_write() {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if started.elapsed() >= wait {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e).context("cannot take the approval lock"),
+        }
+    }
 }
 
 const MODEL_SYSTEM: &str =
@@ -601,8 +623,11 @@ fn model_check(
     }
     let llm = match Llm::from_config() {
         Ok(None) => return Ok("none".into()),
-        // A model that is not on this machine is used only when the owner allowed it.
-        Ok(Some(l)) if !l.local && !cfg.allow_remote => return Ok("none".into()),
+        // A model that is not on this machine is used only when the owner allowed it; asked for
+        // and not allowed, the proposal waits for the owner.
+        Ok(Some(l)) if !l.local && !cfg.allow_remote => {
+            return Err("the model check is on but the [llm] endpoint is not on this machine; set allow_remote = true to use it".into())
+        }
         Ok(Some(l)) => l,
         Err(e) => {
             return Err(format!(
@@ -894,10 +919,10 @@ fn is_genuine(brain: &Brain, a: &Auto) -> bool {
         {
             return Some(false);
         }
-        if let Some(cfg) = brain.config.auto_approve.as_ref() {
-            if !cfg.paths.iter().any(|g| glob_match(g, target)) {
-                return Some(false);
-            }
+        let default = AutoApprove::default();
+        let allowed = brain.config.auto_approve.as_ref().unwrap_or(&default);
+        if !allowed.paths.iter().any(|g| glob_match(g, target)) {
+            return Some(false);
         }
         let names = run(&[
             "diff-tree",
@@ -1002,6 +1027,9 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
     brain
         .git_unavailable()?
         .map_or(Ok(()), |why| bail!("undo needs git: {why}"))?;
+    if let Some(op) = git_operation_in_progress(brain) {
+        bail!("finish or abort the git operation in progress first ({op})");
+    }
     let (list, all) = auto_commits(brain)?;
     let Some(found) = list.iter().find(|a| a.id == id && is_genuine(brain, a)) else {
         bail!("no auto-approved change for proposal {}", escape(id));
@@ -1019,6 +1047,7 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
         );
     }
     let sha = found.sha.clone();
+    let left_over = leftovers(brain);
     let names = brain.git_run(
         &[
             "diff-tree",
@@ -1055,7 +1084,7 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
         );
     }
     if let Err(e) = brain.git_run(&["revert", "--no-commit", &sha], &[]) {
-        abandon(brain, &paths)?;
+        abandon(brain, &paths, &left_over)?;
         bail!(
             "cannot undo {}: a later change to the same notes does not revert cleanly ({}); nothing was changed",
             escape(id),
@@ -1068,11 +1097,11 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
     let trailer = [format!("{UNDO}: {sha}")];
     match brain.git_commit_trailers(&format!("undo {}", escape(id)), &trailer, &paths) {
         Ok(new) => {
-            clear_revert_state(brain);
+            clear_revert_state(brain, &left_over);
             Ok(new)
         }
         Err(e) => {
-            abandon(brain, &paths)?;
+            abandon(brain, &paths, &left_over)?;
             Err(e.context(format!("cannot undo {}; nothing was changed", escape(id))))
         }
     }
@@ -1080,26 +1109,60 @@ pub fn undo(brain: &Brain, id: &str) -> Result<String> {
 
 /// Gives up a revert that was started with `--no-commit`: nothing in progress is left in `.git`,
 /// and the files are as they were.
-fn abandon(brain: &Brain, paths: &[String]) -> Result<()> {
+fn abandon(brain: &Brain, paths: &[String], left_over: &[&'static str]) -> Result<()> {
     let _ = brain.git_run(&["revert", "--quit"], &[]);
     let put = put_back(brain, paths);
-    clear_revert_state(brain);
+    clear_revert_state(brain, left_over);
     put
 }
 
-/// Removes what a revert leaves in `.git` while it is in progress.
-fn clear_revert_state(brain: &Brain) {
-    for name in [
-        "REVERT_HEAD",
-        "MERGE_MSG",
-        "MERGE_MODE",
-        "AUTO_MERGE",
-        "sequencer",
-    ] {
-        let Ok(rel) = brain.git_run(&["rev-parse", "--git-path", name], &[]) else {
+/// Files in `.git` whose presence means the owner is in the middle of a git operation.
+const IN_PROGRESS: [&str; 6] = [
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "sequencer",
+    "rebase-merge",
+    "rebase-apply",
+];
+/// What a revert started with `--no-commit` leaves in `.git`.
+const REVERT_LEFTOVERS: [&str; 5] = [
+    "REVERT_HEAD",
+    "MERGE_MSG",
+    "MERGE_MODE",
+    "AUTO_MERGE",
+    "sequencer",
+];
+
+fn git_path(brain: &Brain, name: &str) -> Option<PathBuf> {
+    let rel = brain
+        .git_run(&["rev-parse", "--git-path", name], &[])
+        .ok()?;
+    Some(brain.path.join(rel.trim()))
+}
+
+/// The name of a git operation the owner has not finished (a merge, cherry-pick, revert or
+/// rebase), if there is one.
+fn git_operation_in_progress(brain: &Brain) -> Option<&'static str> {
+    IN_PROGRESS
+        .into_iter()
+        .find(|n| git_path(brain, n).is_some_and(|p| p.exists()))
+}
+
+/// The revert leftovers that exist before this undo starts: they are not ours to remove.
+fn leftovers(brain: &Brain) -> Vec<&'static str> {
+    REVERT_LEFTOVERS
+        .into_iter()
+        .filter(|n| git_path(brain, n).is_some_and(|p| p.exists()))
+        .collect()
+}
+
+/// Removes what this undo's revert left in `.git`, and nothing that was there before it.
+fn clear_revert_state(brain: &Brain, before: &[&str]) {
+    for name in REVERT_LEFTOVERS.into_iter().filter(|n| !before.contains(n)) {
+        let Some(path) = git_path(brain, name) else {
             continue;
         };
-        let path = brain.path.join(rel.trim());
         if path.is_dir() {
             let _ = std::fs::remove_dir_all(&path);
         } else {

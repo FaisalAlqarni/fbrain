@@ -1245,12 +1245,15 @@ fn forged_trailers_neither_hide_an_approval_nor_make_one() {
 
 #[test]
 fn an_approval_commit_that_does_not_match_its_proposal_is_not_listed_or_undone() {
-    let f = fx_with(
-        "[auto_approve]
-enabled = false
-",
-        false,
-    );
+    forged_pair_is_not_listed(fx_with("[auto_approve]\nenabled = false\n", false));
+}
+
+#[test]
+fn the_same_forged_commits_are_refused_when_the_table_is_absent() {
+    forged_pair_is_not_listed(fx_with("", false));
+}
+
+fn forged_pair_is_not_listed(f: Fx) {
     // Two proposals that were kept, then committed by hand the way an approval would be.
     let kept = |target: &str, body: &str| id_of(&f.propose(&add(target), body));
     let outside = kept("projects/shop/ideas.md", CATS);
@@ -1445,14 +1448,225 @@ fn the_model_is_off_by_default_and_a_remote_one_needs_allow_remote() {
         let v: Value = serde_json::from_slice(&c.assert().success().get_output().stdout).unwrap();
         (v, stub.requests().len())
     };
-    // A remote endpoint is treated as not configured: the rules alone decide.
+    // Asked for and not allowed: the proposal waits for the owner, nothing is sent.
     let (v, asked) = remote(ON_MODEL);
-    assert_eq!(v["auto"]["approved"], true, "{v}");
-    assert_eq!(v["auto"]["model"], "none");
+    assert_eq!(
+        kept_reason(&v),
+        "the model check is on but the [llm] endpoint is not on this machine; set allow_remote = true to use it"
+    );
     assert_eq!(asked, 0);
     let (v, asked) = remote(
         "[auto_approve]\nenabled = true\nmodel_check = \"if-configured\"\nallow_remote = true\n",
     );
     assert_eq!(v["auto"]["model"], "approve", "{v}");
     assert_eq!(asked, 1);
+}
+
+// ---- the second re-review ----
+
+/// Everything a refused undo must leave alone: the work tree, the index, and what is in .git.
+fn snapshot(f: &Fx) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![
+        (
+            "status".to_string(),
+            git(&f.b, &["status", "--porcelain=v2"]).into_bytes(),
+        ),
+        (
+            "head".to_string(),
+            git(&f.b, &["rev-parse", "HEAD"]).into_bytes(),
+        ),
+    ];
+    for name in [
+        "MERGE_HEAD",
+        "MERGE_MSG",
+        "MERGE_MODE",
+        "CHERRY_PICK_HEAD",
+        "AUTO_MERGE",
+        "sequencer/todo",
+        "sequencer/head",
+        "ORIG_HEAD",
+    ] {
+        out.push((
+            name.to_string(),
+            fs::read(f.b.join(".git").join(name)).unwrap_or_default(),
+        ));
+    }
+    out.push((
+        "deploy".to_string(),
+        fs::read(f.b.join("projects/shop/deploy.md")).unwrap(),
+    ));
+    out
+}
+
+fn git_try(dir: &Path, args: &[&str]) {
+    let _ = Std::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+}
+
+/// A brain with one automatic approval, and a branch `side` that edits deploy.md twice
+/// while the current branch edits it too, so that merging or cherry-picking it conflicts.
+fn with_side_branch() -> (Fx, String, String) {
+    let f = fx(ON);
+    let id = id_of(&f.propose(&add("projects/shop/work-log/a.md"), CATS));
+    let main = git(&f.b, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .trim()
+        .to_string();
+    git(&f.b, &["checkout", "-q", "-b", "side"]);
+    for n in 1..=2 {
+        let mut t = f.read("projects/shop/deploy.md");
+        t.push_str(&format!("side {n}\n"));
+        fs::write(f.b.join("projects/shop/deploy.md"), t).unwrap();
+        f.commit_all(&format!("side {n}"));
+    }
+    git(&f.b, &["checkout", "-q", &main]);
+    let mut t = f.read("projects/shop/deploy.md");
+    t.push_str("main\n");
+    fs::write(f.b.join("projects/shop/deploy.md"), t).unwrap();
+    f.commit_all("main edit");
+    (f, id, main)
+}
+
+#[test]
+fn an_undo_never_touches_a_merge_the_owner_has_in_progress() {
+    let (f, id, _) = with_side_branch();
+    git_try(&f.b, &["merge", "--no-commit", "--no-ff", "side"]);
+    assert!(f.b.join(".git/MERGE_HEAD").exists());
+    let before = snapshot(&f);
+    let err = String::from_utf8(f.undo(&id).code(1).get_output().stderr.clone()).unwrap();
+    assert!(
+        err.starts_with("finish or abort the git operation in progress first"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&f), before);
+    assert!(f.b.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn an_undo_never_touches_a_cherry_pick_the_owner_has_stopped() {
+    let (f, id, _) = with_side_branch();
+    git_try(&f.b, &["cherry-pick", "side~1", "side"]);
+    assert!(f.b.join(".git/CHERRY_PICK_HEAD").exists());
+    assert!(f.b.join(".git/sequencer").exists());
+    let before = snapshot(&f);
+    let err = String::from_utf8(f.undo(&id).code(1).get_output().stderr.clone()).unwrap();
+    assert!(
+        err.starts_with("finish or abort the git operation in progress first"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&f), before);
+    assert!(f.b.join(".git/CHERRY_PICK_HEAD").exists() && f.b.join(".git/sequencer").exists());
+}
+
+#[test]
+fn ordinary_lines_that_look_a_little_like_secrets_are_still_approved() {
+    let f = fx("[auto_approve]\nenabled = true\nmax_conflict_score = 1.0\n");
+    let lines = [
+        "Latency p50/p95/p99: 120 340 560 ms.",
+        "Batch sizes 100-200-300 tested.",
+        "Counts 10 20 30 40 50 rows.",
+        "Released on 15 12 2026 1530.",
+        "Population 1 000 000 000 approx.",
+        "Raised max_tokens: 4096",
+        "input_tokens: 1200, output_tokens: 300",
+        "**Token:** rotated by ops.",
+        "Pinged git@github.com:org/repo.git",
+        "Read notes@2026-12.md later.",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let v = f.propose(
+            &add(&format!("projects/shop/work-log/l{i}.md")),
+            &format!("{line}\n"),
+        );
+        assert_eq!(v["auto"]["approved"], true, "{line}: {v}");
+    }
+}
+
+#[test]
+fn real_secrets_emails_and_phone_numbers_are_still_kept() {
+    let f = fx("[auto_approve]\nenabled = true\nmax_conflict_score = 1.0\n");
+    let lines = [
+        "Call +966 55 123 4567 about the tide tables.",
+        "Call +1 (555) 123-4567 about the tide tables.",
+        "Call (555) 123-4567 about the tide tables.",
+        "Call 055 123 4567 about the tide tables.",
+        "Mail harbour.master@example.org about the tide tables.",
+        "The api_token: Zx81hK29qLmN was pasted into the tide tables.",
+        "Set GITHUB_TOKEN=ghx9f8e7d6c5b4a before the tide tables.",
+    ];
+    for (i, line) in lines.iter().enumerate() {
+        let v = f.propose(
+            &add(&format!("projects/shop/work-log/r{i}.md")),
+            &format!("{line}\n"),
+        );
+        assert_eq!(kept_reason(&v), SECRET_REASON, "{line}");
+    }
+}
+
+#[test]
+fn an_update_is_scanned_for_secrets_only_where_it_adds_text() {
+    let f = fx("[auto_approve]\nenabled = true\nmax_conflict_score = 1.0\n");
+    // An old entry that looks like a secret stays in the note; it is not judged again.
+    let log = "# Tide log\n\n- Contact harbour.master@example.org for the tide tables.\n";
+    fs::write(f.b.join("projects/shop/work-log/tides.md"), log).unwrap();
+    f.commit_all("tide log");
+    let up = [
+        "--op",
+        "update",
+        "--target",
+        "projects/shop/work-log/tides.md",
+    ];
+    let v = f.propose(
+        &up,
+        &format!("{log}- Tuesday: the tide tables were printed.\n"),
+    );
+    assert_eq!(v["auto"]["approved"], true, "{v}");
+    // New text that looks like one is still kept.
+    let now = f.read("projects/shop/work-log/tides.md");
+    let now = now
+        .strip_prefix("---\n")
+        .unwrap()
+        .split_once("---\n")
+        .unwrap()
+        .1;
+    let v = f.propose(&up, &format!("{now}- Mail new.person@example.org\n"));
+    assert_eq!(kept_reason(&v), SECRET_REASON, "{v}");
+}
+
+#[test]
+fn an_approval_waits_a_while_for_another_one_and_then_keeps_the_proposal() {
+    use sha2::{Digest, Sha256};
+    let f = fx(ON);
+    // Take the brain's approval lock the way another propose would hold it.
+    let key: String = Sha256::digest(f.b.canonicalize().unwrap().to_string_lossy().as_bytes())
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(f.sb.root.join("cache").join(format!("auto-{key}.lock")))
+        .unwrap();
+    let mut lock = fd_lock::RwLock::new(file);
+    let guard = lock.write().unwrap();
+    let mut c = f.propose_cmd(&add("projects/shop/work-log/a.md"), CATS);
+    c.env("FBRAIN_TEST_AUTO_LOCK_WAIT_MS", "300").arg("--json");
+    let started = std::time::Instant::now();
+    let v: Value = serde_json::from_slice(&c.assert().success().get_output().stdout).unwrap();
+    assert_eq!(kept_reason(&v), "another approval is running", "{v}");
+    assert!(started.elapsed().as_millis() >= 300);
+    assert!(f.exists(&format!("inbox/{}.md", id_of(&v))));
+    assert!(!f.exists("projects/shop/work-log/a.md"));
+    assert_eq!(git(&f.b, &["log", "--format=%s"]).lines().count(), 1);
+    drop(guard);
+    let v = f.propose(&add("projects/shop/work-log/b.md"), MARATHON);
+    assert_eq!(v["auto"]["approved"], true, "{v}");
 }
