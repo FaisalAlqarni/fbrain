@@ -28,7 +28,9 @@ does not need to protect an appended line in a work log if the owner can see it 
 5. A model is an extra gate and never the reason to approve. It is off by default. When
    `model_check = "if-configured"` and the user config has `[llm]`, it is asked after the rules pass and must
    answer exactly `{"verdict":"approve",...}`; a model that is not on this machine is used only with
-   `allow_remote = true`, and otherwise the rules alone decide. Without `[llm]` fbrain stays model-free.
+   `allow_remote = true`. If it is asked for and cannot run (remote and not allowed, an error, a
+   timeout), the proposal stays in the inbox; the rules alone never approve then. Without `[llm]` fbrain
+   stays model-free.
 6. What is approved is what was checked: the exact proposal is applied, not its file read again, and a file
    that differs from what `propose` wrote, a failed approval (everything is put back) or a symlink on the
    target path keeps the proposal in the inbox. Only a commit whose parent is that proposal's commit, that
