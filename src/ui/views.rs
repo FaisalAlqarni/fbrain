@@ -1,6 +1,6 @@
 //! The pages. Every dynamic value goes through `html::esc`.
 
-use super::html::{esc, page};
+use super::html::{esc, page, page_with};
 use super::prefs::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,30 +119,46 @@ fn rail(current: Screen, ctx: &Ctx) -> String {
     )
 }
 
+/// The screens that have no data of their own yet.
 pub fn screen(screen: Screen, ctx: &Ctx) -> String {
     let body = match screen {
         Screen::Settings => settings(ctx),
-        Screen::Inbox => waiting(ctx.inbox, "waiting for you"),
-        Screen::Auto => waiting(ctx.auto, "auto-approved and still undoable"),
         _ => "<p class=\"soon\">Coming in the next step.</p>".to_string(),
     };
-    page(
-        screen.title(),
+    let body = format!("{}{body}", heading(screen.title()));
+    frame(screen, screen.title(), ctx, "", "", &body)
+}
+
+/// A page inside the rail: `body` is trusted markup, `main_class` sizes the working area
+/// (`wide` for lists and reviews) and `head` adds trusted markup to the page head. The heading
+/// is part of `body`.
+pub fn frame(
+    current: Screen,
+    title: &str,
+    ctx: &Ctx,
+    main_class: &str,
+    head: &str,
+    body: &str,
+) -> String {
+    let class = if main_class.is_empty() {
+        String::new()
+    } else {
+        format!(" class=\"{main_class}\"")
+    };
+    page_with(
+        title,
         ctx.theme,
+        head,
         &format!(
-            "<a class=\"skip\" href=\"#main\">Skip to content</a>\n<div class=\"app\">\n{}\n<div class=\"content\">\n<main id=\"main\" tabindex=\"-1\">\n<h1>{}</h1>\n{body}\n</main>\n</div>\n</div>",
-            rail(screen, ctx),
-            esc(screen.title())
+            "<a class=\"skip\" href=\"#main\">Skip to content</a>\n<div class=\"app\">\n{}\n<div class=\"content\">\n<main id=\"main\" tabindex=\"-1\"{class}>\n{body}\n</main>\n</div>\n</div>",
+            rail(current, ctx),
         ),
     )
 }
 
-fn waiting(n: Option<usize>, what: &str) -> String {
-    let line = match n {
-        Some(n) => format!("<p class=\"sub\">{n} {}</p>\n", esc(what)),
-        None => String::new(),
-    };
-    format!("{line}<p class=\"soon\">Coming in the next step.</p>")
+/// A `<h1>` with the given text.
+pub fn heading(text: &str) -> String {
+    format!("<h1>{}</h1>\n", esc(text))
 }
 
 fn settings(ctx: &Ctx) -> String {

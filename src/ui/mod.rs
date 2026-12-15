@@ -7,6 +7,7 @@
 
 mod data;
 mod html;
+mod inbox;
 mod prefs;
 mod security;
 mod views;
@@ -167,6 +168,8 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
     }
     let url = request.url().to_string();
     let path = url.split_once('?').map_or(url.as_str(), |(p, _)| p);
+    // `/inbox` is the same page as `/`.
+    let path = if path == "/inbox" { "/" } else { path };
     let method = request.method().clone();
     let reading = method == Method::Get || method == Method::Head;
 
@@ -185,6 +188,17 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
         };
     }
     match Screen::from_path(path) {
+        Some(Screen::Inbox) if reading => {
+            let body = format!(
+                "{}{}",
+                views::heading("Inbox"),
+                inbox::render(&state.brain, "")
+            );
+            Reply::html(
+                200,
+                views::frame(Screen::Inbox, "Inbox", &state.ctx(), "wide", "", &body),
+            )
+        }
         Some(screen) if reading => Reply::html(200, views::screen(screen, &state.ctx())),
         Some(_) => method_not_allowed("GET, HEAD"),
         None => Reply::refuse(404, "Not found", "There is nothing at this address."),

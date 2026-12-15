@@ -7,8 +7,17 @@ use super::prefs::Theme;
 /// characters are made visible first (as everywhere else in fbrain), so a note field cannot
 /// smuggle in anything the escaping does not cover.
 pub fn esc(s: &str) -> String {
+    esc_with(&crate::review::escape(s))
+}
+
+/// Like `esc`, but keeps line breaks and tabs: for the text of a `<textarea>` or `<pre>`.
+pub fn esc_text(s: &str) -> String {
+    esc_with(&crate::review::escape_text(s))
+}
+
+fn esc_with(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in crate::review::escape(s).chars() {
+    for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -21,9 +30,45 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// Percent-encodes `s` for one path segment or one query value: everything but `A-Za-z0-9-._~`.
+pub fn enc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The text a percent-encoded path segment stands for; `None` when it is not valid UTF-8.
+pub fn dec(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = s.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// A whole page. `title` is plain text; `body` is trusted markup built with `esc`. A chosen
 /// theme becomes a class on `<html>`; with none, the CSS follows the system setting.
 pub fn page(title: &str, theme: Theme, body: &str) -> String {
+    page_with(title, theme, "", body)
+}
+
+/// `page` with trusted markup (links built with `enc`) added to the `<head>`.
+pub fn page_with(title: &str, theme: Theme, head: &str, body: &str) -> String {
     let class = match theme {
         Theme::System => String::new(),
         t => format!(" class=\"theme-{}\"", t.as_str()),
@@ -36,7 +81,7 @@ pub fn page(title: &str, theme: Theme, body: &str) -> String {
 <link rel=\"icon\" href=\"/assets/icon.svg\" type=\"image/svg+xml\">\n\
 <link rel=\"stylesheet\" href=\"/assets/app.css\">\n\
 <script src=\"/assets/app.js\" defer></script>\n\
-</head>\n<body>\n{body}\n</body>\n</html>\n"
+{head}</head>\n<body>\n{body}\n</body>\n</html>\n"
     )
 }
 
@@ -61,6 +106,25 @@ mod tests {
     fn escaped_text_cannot_close_an_attribute() {
         let v = esc("\" onmouseover=\"alert(1)");
         assert!(!v.contains('"'));
+    }
+
+    #[test]
+    fn text_keeps_its_line_breaks_but_not_its_markup() {
+        assert_eq!(esc_text("a<b>\n\tc\u{1b}"), "a&lt;b&gt;\n\tc\\x1b");
+    }
+
+    #[test]
+    fn path_segments_round_trip() {
+        for s in ["a b/c", "projects/é.md", "%41", "x?y=1&z", ""] {
+            let e = enc(s);
+            assert!(e
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~%".contains(&b)));
+            assert_eq!(dec(&e).as_deref(), Some(s));
+        }
+        assert_eq!(dec("%FF"), None);
+        assert_eq!(dec("%4"), None);
+        assert_eq!(dec("%zz"), None);
     }
 
     #[test]
