@@ -168,6 +168,10 @@ fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             include_bytes!("assets/app.js"),
         ),
         "/assets/icon.svg" => ("image/svg+xml", include_bytes!("assets/icon.svg")),
+        "/assets/homemade-apple.woff2" => (
+            "font/woff2",
+            include_bytes!("assets/fonts/homemade-apple.woff2"),
+        ),
         _ => return None,
     })
 }

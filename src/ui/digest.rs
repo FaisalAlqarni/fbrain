@@ -18,15 +18,12 @@ fn days_left(n: i64) -> String {
     }
 }
 
-fn rule_chips(rules: &[String]) -> String {
+fn rule_line(rules: &[String]) -> String {
     if rules.is_empty() {
-        return "<span class=\"sub\">none recorded</span>".to_string();
+        "Rules passed: none recorded".to_string()
+    } else {
+        format!("Rules passed: {}", esc(&rules.join(", ")))
     }
-    rules
-        .iter()
-        .map(|r| format!("<span class=\"rule\">{}</span>", esc(r)))
-        .collect::<Vec<_>>()
-        .join("")
 }
 
 fn kind(op: &str) -> String {
@@ -38,7 +35,7 @@ fn kind(op: &str) -> String {
     }
 }
 
-fn entry(e: &Entry) -> String {
+fn entry(e: &Entry, title: &str) -> String {
     let model = if e.model == "none" {
         "no model check".to_string()
     } else {
@@ -51,10 +48,11 @@ fn entry(e: &Entry) -> String {
     };
     let class = if e.new { "carbon new" } else { "carbon" };
     format!(
-        "<li class=\"{class}\">\n<div class=\"c-main\"><p class=\"c-title\">{} <code>{}</code> {new}<span class=\"cc\">carbon copy</span></p>\n<p class=\"c-rules\"><span class=\"lbl\">Rules passed</span>{}</p>\n<p class=\"c-facts\"><span>{}</span><span>from <b>{}</b></span><span>commit <code>{}</code></span><span>at {} UTC</span><span class=\"left\">{}</span></p></div>\n<form method=\"post\" action=\"/auto/undo\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"btn\" type=\"submit\">Undo</button></form>\n</li>\n",
+        "<li class=\"{class}\">\n<div class=\"c-main\"><p class=\"c-title\">{} <b>{}</b> {new}<span class=\"cc\">carbon copy</span></p>\n<p class=\"c-path\"><code>{}</code></p>\n<p class=\"c-rules\">{}</p>\n<p class=\"c-facts\"><span>{}</span><span>from <b>{}</b></span><span>commit <code>{}</code></span><span>at {} UTC</span><span class=\"left\">{}</span></p></div>\n<form method=\"post\" action=\"/auto/undo\"><input type=\"hidden\" name=\"id\" value=\"{}\"><button class=\"btn\" type=\"submit\">Undo</button></form>\n</li>\n",
         kind(&e.op),
+        esc(title),
         esc(&e.path),
-        rule_chips(&e.rules),
+        rule_line(&e.rules),
         esc(&model),
         esc(if e.proposer.is_empty() { "?" } else { &e.proposer }),
         esc(&e.sha[..e.sha.len().min(7)]),
@@ -87,10 +85,12 @@ fn render(brain: &Brain, list: &[Entry], notice_html: &str) -> String {
         return out;
     }
     let new = list.iter().filter(|e| e.new).count();
-    out.push_str(&format!(
+    if new > 0 {
+        out.push_str(&format!(
         "<p class=\"autoline\"><span class=\"carbon-dot\" aria-hidden=\"true\"></span>{} new since you last looked</p>\n",
         new
-    ));
+        ));
+    }
     let mut day = String::new();
     let mut open = false;
     for e in list {
@@ -110,7 +110,9 @@ fn render(brain: &Brain, list: &[Entry], notice_html: &str) -> String {
             day = d;
             open = true;
         }
-        out.push_str(&entry(e));
+        let title =
+            data::note(brain, &e.path).map_or_else(|| crate::note::stem(&e.path), |n| n.title);
+        out.push_str(&entry(e, &title));
     }
     if open {
         out.push_str("</ul>\n</section>\n");

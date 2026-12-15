@@ -1550,3 +1550,94 @@ fn hostile_text_in_the_settings_is_shown_as_text() {
     assert_eq!(r.status, 200, "{}", r.body);
     assert_inert(&r.body, "confirm page");
 }
+
+// ---------- finish ----------
+
+#[test]
+fn the_signature_font_is_a_fixed_asset_from_the_binary_and_the_css_uses_it() {
+    let ui = notes_ui();
+    let r = get(&ui, "/assets/homemade-apple.woff2");
+    assert_eq!(r.status, 200);
+    assert_eq!(r.headers["content-type"], "font/woff2");
+    // The body arrives chunked: skip the size line.
+    let font = r
+        .body
+        .trim_start_matches(|c: char| c.is_ascii_hexdigit())
+        .trim_start_matches("\r\n");
+    assert!(
+        font.starts_with("wOF2"),
+        "{:?}",
+        font.chars().take(12).collect::<String>()
+    );
+    assert!(r.body.len() > 10_000);
+    assert_eq!(r.headers["x-content-type-options"], "nosniff");
+    let css = get(&ui, "/assets/app.css").body;
+    assert!(
+        css.contains("@font-face") && css.contains("url(\"/assets/homemade-apple.woff2\")"),
+        "{css}"
+    );
+    assert!(
+        css.contains("\"Homemade Apple\"") && css.contains("cursive;"),
+        "{css}"
+    );
+    assert!(!css.contains("Georgia"));
+    // No side stripes: no coloured left border or inset bar anywhere.
+    assert!(
+        !css.contains("border-left: 3px solid var(--warn)")
+            && !css.contains("border-left: 4px")
+            && !css.contains("inset 3px"),
+        "{css}"
+    );
+    // The page never loads the font from anywhere else.
+    assert!(!css.contains("googleapis") && !css.contains("gstatic"));
+}
+
+#[test]
+fn a_note_does_not_repeat_its_title_as_the_first_heading() {
+    let ui = notes_ui();
+    let b = get(&ui, &format!("/notes/{NOTES}")).body;
+    assert!(b.contains("<h1>Shop notes</h1>"), "{b}");
+    assert!(!b.contains("<h2>Shop notes</h2>"), "{b}");
+    assert!(b.contains("The shop sells tea and cake."));
+    // A note whose first heading is something else keeps it.
+    let sb = Sandbox::new();
+    let br = brain_with(
+        &sb,
+        "",
+        &[("t.md", &note("title: Real title\n", "# Another\n\nbody\n"))],
+    );
+    let ui = start_with(sb, br);
+    assert!(get(&ui, "/notes/t.md").body.contains("<h2>Another</h2>"));
+}
+
+#[test]
+fn a_search_snippet_is_plain_text_without_the_title_or_markdown() {
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "",
+        &[("q.md", &note("status: active\n", "# Pelican habits\n\n## Diet\n\nPelicans eat [[fish]] and see [the guide](https://x.example/g).\n"))],
+    );
+    let ui = start_with(sb, b);
+    let page = get(&ui, "/search?q=pelicans").body;
+    assert!(page.contains("<p class=\"snip\">"), "{page}");
+    let snip = &page[page.find("<p class=\"snip\">").unwrap()..];
+    let snip = &snip[..snip.find("</p>").unwrap()];
+    assert!(
+        !snip.contains('#')
+            && !snip.contains("[[")
+            && !snip.contains("](")
+            && !snip.starts_with("<p class=\"snip\">Pelican habits"),
+        "{snip}"
+    );
+    assert!(
+        snip.contains("Pelicans eat fish and see the guide."),
+        "{snip}"
+    );
+    assert!(page.contains("score 0."), "{page}");
+    // The submit button is an ordinary one.
+    assert!(
+        page.contains("<button class=\"btn\" type=\"submit\">Search</button>"),
+        "{page}"
+    );
+}

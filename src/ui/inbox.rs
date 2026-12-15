@@ -90,10 +90,14 @@ fn row(it: &Item, strong: f32) -> String {
     }
     let by = if it.by.is_empty() { "?" } else { &it.by };
     let age = it.age.map_or("?".to_string(), data::age_text);
-    let score = match it.top {
-        Some(s) if s >= strong => format!("<span class=\"hi\">{s:.2}</span>"),
-        Some(s) => format!("{s:.2}"),
-        None => "<span class=\"none\">none</span>".to_string(),
+    let score = it
+        .top
+        .map_or("<span class=\"none\">none</span>".to_string(), |s| {
+            format!("{s:.2}")
+        });
+    let chip = match it.top {
+        Some(s) if s >= strong => "<span class=\"tag strong\">strong</span>",
+        _ => "",
     };
     let sub = match &it.unreadable {
         Some(why) => format!("<span class=\"why\">{}</span>", esc(why)),
@@ -101,17 +105,17 @@ fn row(it: &Item, strong: f32) -> String {
     };
     let mut marks = String::new();
     if it.private {
-        marks.push_str("<span class=\"tag private\">private</span>");
+        marks.push_str(" <span class=\"tag private\">private</span>");
     }
     if it.protected {
-        marks.push_str("<span class=\"tag prot\">protected</span>");
+        marks.push_str(" <span class=\"tag prot\">protected</span>");
     }
     let what = format!(
-        "<span class=\"c-what\"><b>{}</b>{sub}</span>",
+        "<span class=\"c-what\"><span class=\"t\"><b>{}</b>{marks}</span>{sub}</span>",
         esc(&it.title)
     );
     let cells = format!(
-        "<span class=\"c-kind\">{}</span>{what}<span class=\"c-by\">{}</span><span class=\"c-age\">{}</span><span class=\"c-score\">{score}</span><span class=\"c-mark\">{marks}</span>",
+        "<span class=\"c-kind\">{}</span>{what}<span class=\"c-by\">{}</span><span class=\"c-age\">{}</span><span class=\"c-score\">{score}</span><span class=\"c-mark\">{chip}</span>",
         kind_chip(it.op),
         esc(by),
         esc(&age)
@@ -171,7 +175,7 @@ pub fn render(brain: &Brain, notice: &str) -> String {
         "<p class=\"sub\">{} waiting, oldest first</p>\n",
         queue.len()
     ));
-    out.push_str("<ul class=\"queue\" role=\"list\" data-queue>\n<li class=\"qhead\" aria-hidden=\"true\"><span class=\"qrow\"><span>Kind</span><span>Note</span><span>From</span><span>Age</span><span>Match</span><span></span></span></li>\n");
+    out.push_str("<ul class=\"queue\" role=\"list\" data-queue>\n<li class=\"qhead\" aria-hidden=\"true\"><span class=\"qrow\"><span>Kind</span><span>Note</span><span>From</span><span>Age</span><span>Similar</span><span></span></span></li>\n");
     for q in &queue {
         out.push_str(&row(&item(brain, q), strong));
     }
@@ -206,7 +210,11 @@ mod tests {
         }
         assert!(h.contains("<span class=\"op update\">update</span>"));
         assert!(h.contains("href=\"/review/20261215T140200Z-x\""));
-        assert!(h.contains("2 h") && h.contains("<span class=\"hi\">0.90</span>"));
+        assert!(
+            h.contains("2 h")
+                && h.contains("<span class=\"c-score\">0.90</span>")
+                && h.contains("tag strong")
+        );
         assert!(h.contains("private"));
         assert!(!h.contains("<script>"), "{h}");
     }

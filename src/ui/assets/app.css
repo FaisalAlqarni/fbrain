@@ -4,6 +4,7 @@
    (class theme-light on <html>); class theme-dark forces dark.
    One addition for AA: --need-ink, the text on the blue count badge (white on the
    dark theme's blue is only 3.2:1). */
+@font-face {  font-family: "Homemade Apple"; font-style: normal; font-weight: 400; font-display: swap;  src: url("/assets/homemade-apple.woff2") format("woff2");}
 
 :root {
   --bg: #FFFFFF; --panel: #F6F8FA; --panel-ink: #1F2328; --panel-line: #D1D9E0;
@@ -88,12 +89,13 @@ main:focus-visible { outline-offset: -2px; }
   display: grid;
   grid-template-columns: 200px minmax(0, 1fr);
   min-height: 100vh;
+  /* The rail column is painted here, so it runs the full height of a long page. */
+  background: linear-gradient(to right, var(--panel) 0 199px, var(--line) 199px 200px, var(--bg) 200px);
 }
 .app * { min-width: 0; }
 
 .rail {
-  background: var(--panel); color: var(--panel-ink);
-  border-right: 1px solid var(--line);
+  color: var(--panel-ink);
   padding: 18px 12px;
   display: flex; flex-direction: column; gap: 2px;
   position: sticky; top: 0; height: 100vh; overflow-y: auto;
@@ -140,7 +142,7 @@ main.plain { margin: 12vh auto 0; }
 /* Settings */
 .choice { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 16px; padding: 0; border: 0; }
 .choice label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.choice input { accent-color: var(--need); width: 16px; height: 16px; margin: 0; }
+.choice input { accent-color: var(--ink); width: 16px; height: 16px; margin: 0; }
 
 .btn {
   font: inherit; font-size: 13.5px; font-weight: 600;
@@ -193,7 +195,7 @@ code { font-size: 12.5px; }
 }
 .qrow {
   display: grid; align-items: center; column-gap: 14px; padding: 10px 14px;
-  grid-template-columns: 104px minmax(0, 1fr) 120px 52px 52px 150px;
+  grid-template-columns: 104px minmax(0, 1fr) 120px 52px 52px 76px;
   color: inherit; text-decoration: none; border-bottom: 1px solid var(--line);
 }
 .queue li:last-child .qrow { border-bottom: 0; }
@@ -201,13 +203,14 @@ a.qrow:hover { background: var(--hover); }
 a.qrow:focus-visible { outline-offset: -2px; background: var(--sel); }
 .qhead .qrow { padding-block: 6px; font-size: 12px; color: var(--muted); background: var(--panel); }
 .qrow.bad { background: var(--bad-bg); }
-.qrow.prot { box-shadow: inset 3px 0 0 var(--warn); }
-.c-what b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.qrow.prot { background: var(--bad-bg); }
+.c-what .t { display: block; overflow-wrap: anywhere; }
+.c-what b { font-weight: 600; margin-right: 4px; }
 .c-what code, .c-what .why { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .c-what code { background: none; border: 0; padding: 0; }
 .c-by { overflow-wrap: anywhere; font-size: 13px; }
 .c-age, .c-score { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-.c-score .hi { color: var(--crit); font-weight: 600; }
+.tag.strong { color: var(--crit); border-color: var(--crit); }
 .c-mark { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
 
 .empty {
@@ -221,15 +224,16 @@ a.qrow:focus-visible { outline-offset: -2px; background: var(--sel); }
   .queue li:first-child .qrow { border-top: 0; }
   .qrow {
     grid-template-columns: auto minmax(0, 1fr) auto; row-gap: 4px; padding: 12px 14px;
-    grid-template-areas: "kind by age" "what what what" "mark mark score";
+    grid-template-areas: "kind by age" "what what what" "score mark mark";
   }
   .c-kind { grid-area: kind; }
   .c-by { grid-area: by; color: var(--muted); }
   .c-age { grid-area: age; }
   .c-what { grid-area: what; }
   .c-mark { grid-area: mark; justify-content: flex-start; }
+  .c-score { text-align: left; }
   .c-score { grid-area: score; }
-  .c-score::before { content: "match "; }
+  .c-score::before { content: "similar "; }
 }
 
 /* Forms and plain controls */
@@ -253,7 +257,7 @@ kbd {
 .notice.bad { border-color: var(--crit); }
 .warn {
   margin: 8px 0; padding: 8px 12px; background: var(--bad-bg);
-  border-left: 3px solid var(--warn); border-radius: 0 var(--radius) var(--radius) 0;
+  border: 1px solid var(--warn); border-radius: var(--radius);
 }
 
 /* Review */
@@ -276,7 +280,6 @@ kbd {
 .sim ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .sim li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; overflow-wrap: anywhere; }
 .score { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.score.hi { color: var(--crit); font-weight: 600; }
 
 .diffwrap h2, .sbs h2, .editor h2, .merge h2 { margin: 20px 0 4px; font-size: 15px; }
 .stat { font-family: var(--mono); font-size: 12px; font-weight: 600; margin-left: 8px; }
@@ -327,7 +330,7 @@ kbd {
 .sig .line {
   flex: 1 1 240px; min-height: 32px; padding: 0 4px 2px; border-bottom: 1.5px solid var(--ink);
   display: flex; align-items: flex-end; overflow-wrap: anywhere;
-  font-family: Georgia, "Times New Roman", serif; font-style: italic; font-size: 16px; color: var(--need);
+  font-family: "Homemade Apple", "Segoe Script", "Bradley Hand", "Apple Chancery", cursive; font-size: 15px; line-height: 1.5; color: var(--need);
 }
 .sig .line:empty::after {
   content: "waiting for your signature"; font-family: var(--ui); font-style: normal;
@@ -366,18 +369,15 @@ kbd {
 .carbon {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 20px;
   padding: 12px 16px; background: var(--carbon-bg);
-  border: 1px solid var(--line); border-left: 4px solid var(--carbon); border-radius: var(--radius);
+  border: 1px solid var(--line); border-radius: var(--radius);
 }
 .carbon.new { border-color: var(--carbon); }
 .c-title { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
-.c-title code { font-weight: 400; }
+.c-title b { font-weight: 600; }
+.c-path { margin: 0 0 6px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.c-path code { background: none; border: 0; padding: 0; }
 .cc { color: var(--carbon); font-weight: 400; font-size: 12px; margin-left: 8px; }
-.c-rules { margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-.c-rules .lbl { margin-right: 4px; }
-.rule {
-  font-family: var(--mono); font-size: 11.5px; padding: 0 8px; border: 1px solid var(--line);
-  border-radius: 999px; background: var(--bg);
-}
+.c-rules { margin: 0 0 6px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
 .c-facts { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; font-size: 12.5px; color: var(--muted); }
 .c-facts b { color: var(--ink); font-weight: 600; }
 .c-facts code { font-size: 12px; }
@@ -403,7 +403,7 @@ main.rv > .diffwrap, main.rv > .sbs, main.rv > .editor, main.rv > .merge { margi
   border: 1px solid var(--line); color: var(--ink); text-decoration: none; background: var(--chip); font-size: 13px;
 }
 .filter:hover { border-color: var(--ink); }
-.filter.on { background: var(--need); border-color: var(--need); color: var(--need-ink); font-weight: 600; }
+.filter.on { background: var(--nav-on); border-color: var(--line); color: var(--panel-ink); font-weight: 700; }
 .filter.on .n { background: transparent; color: inherit; }
 .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
 .tree ul { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 10px; }
@@ -482,7 +482,7 @@ section h3 { margin: 16px 0 4px; font-size: 13.5px; }
 
 /* Stats */
 .chart { max-width: 100%; height: auto; display: block; margin: 8px 0; }
-.bar { fill: var(--muted); }
+.bar, .bar.neutral { fill: var(--muted); }
 .bar.add, .bar.active { fill: var(--op-add); }
 .bar.update { fill: var(--op-update); }
 .bar.supersede, .bar.superseded { fill: var(--op-sup); }
@@ -528,11 +528,11 @@ section h2 .n { margin-left: 6px; }
 
 /* Below 980px the rail becomes a top bar. */
 @media (max-width: 980px) {
-  .app { grid-template-columns: 1fr; min-height: 0; }
+  .app { grid-template-columns: 1fr; min-height: 0; background: var(--bg); }
   .rail {
     position: static; height: auto; overflow: visible;
     flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px;
-    border-right: 0; border-bottom: 1px solid var(--line); padding: 10px;
+    border-right: 0; border-bottom: 1px solid var(--line); padding: 10px; background: var(--panel);
   }
   .brand { padding: 6px 10px; }
   .rail nav { flex-direction: row; flex-wrap: wrap; }

@@ -295,9 +295,13 @@ fn similar(brain: &Brain, p: &Proposal) -> String {
     out.push_str("<ul>\n");
     for c in &p.conflicts {
         let note = data::note(brain, &c.rel_path);
-        let hi = if c.score >= strong { " hi" } else { "" };
+        let chip = if c.score >= strong {
+            " <span class=\"tag strong\">strong</span>"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "<li><code>{}</code><span class=\"score{hi}\">{:.2}</span>{} <a href=\"/review/{}?with={}#side\">Side by side</a></li>\n",
+            "<li><code>{}</code><span class=\"score\">{:.2}</span>{chip}{} <a href=\"/review/{}?with={}#side\">Side by side</a></li>\n",
             esc(&c.rel_path),
             c.score,
             tags(note.as_ref()),

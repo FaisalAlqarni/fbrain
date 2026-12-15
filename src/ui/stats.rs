@@ -395,7 +395,7 @@ pub fn show(state: &State) -> Reply {
                     esc(name)
                 ),
                 d + w,
-                "update",
+                "neutral",
             ));
         }
         out.push_str(&table_of(&t));

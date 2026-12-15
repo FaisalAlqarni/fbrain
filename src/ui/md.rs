@@ -460,6 +460,73 @@ fn bracket(s: &str, links: &Links) -> Option<(String, usize)> {
     Some((html, used))
 }
 
+/// `body` without its first line when that line is `# <title>`: the page already shows the title.
+pub fn drop_leading_title(body: &str, title: &str) -> String {
+    let lines: Vec<&str> = body.lines().collect();
+    let Some(first) = lines.iter().position(|l| !l.trim().is_empty()) else {
+        return body.to_string();
+    };
+    match heading_of(lines[first]) {
+        Some((1, text)) if text.trim().to_lowercase() == title.trim().to_lowercase() => {
+            let rest = &lines[first + 1..];
+            let skip = rest.iter().take_while(|l| l.trim().is_empty()).count();
+            rest[skip..].join("\n")
+        }
+        _ => body.to_string(),
+    }
+}
+
+/// A search snippet as plain text: without the title it starts with, without heading marks, and
+/// with `[[note]]` and `[text](url)` shown as their text.
+pub fn plain_snippet(snippet: &str, title: &str) -> String {
+    let mut t = snippet.trim();
+    let title = title.trim();
+    if !title.is_empty() {
+        t = t.strip_prefix(title).map_or(t, str::trim_start);
+        if let Some(r) = t.strip_prefix("# ").and_then(|r| r.strip_prefix(title)) {
+            t = r.trim_start();
+        }
+    }
+    let words: Vec<&str> = t
+        .split_whitespace()
+        .filter(|w| !(w.len() <= 6 && w.chars().all(|c| c == '#')))
+        .collect();
+    strip_markup(&words.join(" "))
+}
+
+fn strip_markup(s: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if let Some(inner) = rest.strip_prefix("[[") {
+            if let Some(end) = inner.find("]]") {
+                let body = &inner[..end];
+                out.push_str(body.rsplit('|').next().unwrap_or(body));
+                i += 2 + end + 2;
+                continue;
+            }
+        }
+        if rest.starts_with('[') {
+            if let Some(close) = rest.find("](") {
+                if let Some(end) = rest[close + 2..].find(')') {
+                    out.push_str(&rest[1..close]);
+                    i += close + 2 + end + 1;
+                    continue;
+                }
+            }
+        }
+        let c = rest.chars().next().expect("not at the end");
+        if c != '`' && !rest.starts_with("**") {
+            out.push(c);
+            i += c.len_utf8();
+        } else {
+            i += if c == '`' { 1 } else { 2 };
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,5 +689,55 @@ mod tests {
         ] {
             let _ = r(s);
         }
+    }
+
+    #[test]
+    fn the_title_line_is_dropped_only_when_it_is_the_title() {
+        assert_eq!(
+            drop_leading_title("# Shop notes\n\nText\n", "Shop notes"),
+            "Text"
+        );
+        assert_eq!(
+            drop_leading_title("\n# shop NOTES\nText", "Shop notes"),
+            "Text"
+        );
+        assert_eq!(
+            drop_leading_title("# Other\n\nText\n", "Shop notes"),
+            "# Other\n\nText\n"
+        );
+        assert_eq!(
+            drop_leading_title("Text\n# Shop notes\n", "Shop notes"),
+            "Text\n# Shop notes\n"
+        );
+        assert_eq!(
+            drop_leading_title("## Shop notes\nText", "Shop notes"),
+            "## Shop notes\nText"
+        );
+        assert_eq!(drop_leading_title("", "x"), "");
+    }
+
+    #[test]
+    fn a_snippet_loses_its_title_heading_marks_and_link_syntax() {
+        assert_eq!(
+            plain_snippet(
+                "Rate limiter # Rate limiter Token bucket per key.",
+                "Rate limiter"
+            ),
+            "Token bucket per key."
+        );
+        assert_eq!(
+            plain_snippet(
+                "Working style # Working style ## Reviews - Prefer a summary.",
+                "Working style"
+            ),
+            "Reviews - Prefer a summary."
+        );
+        assert_eq!(
+            plain_snippet("See [[notes/a|the note]] and [[b]] and [docs](https://x.example/a) and **bold** `code`.", "T"),
+            "See the note and b and docs and bold code."
+        );
+        assert_eq!(plain_snippet("# Alone", "Other"), "Alone");
+        assert_eq!(plain_snippet("", "T"), "");
+        assert_eq!(plain_snippet("[broken](", "T"), "[broken](");
     }
 }

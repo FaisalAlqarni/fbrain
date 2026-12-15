@@ -38,7 +38,7 @@ pub fn show(state: &State, query: &[(String, String)]) -> Reply {
     let status = field(query, "status").unwrap_or("");
     let mut out = views::heading("Search");
     out.push_str(&format!(
-        "<form class=\"find searchform\" method=\"get\" action=\"/search\" role=\"search\">\n<label class=\"sr\" for=\"q\">Search the notes</label>\n<input id=\"q\" name=\"q\" type=\"search\" value=\"{}\" autocomplete=\"off\" placeholder=\"Words from a note\">\n<button class=\"btn primary\" type=\"submit\">Search</button>\n<details class=\"opts\"{}><summary>Options</summary>\n<p class=\"row\"><label><input type=\"checkbox\" name=\"history\" value=\"1\"{}> Include superseded, invalidated and expired notes</label></p>\n<p class=\"row\"><label for=\"as_of\">As of</label> <input id=\"as_of\" name=\"as_of\" type=\"text\" value=\"{}\" placeholder=\"YYYY-MM-DD\" size=\"12\"> <label for=\"status\">Status</label> <select id=\"status\" name=\"status\"><option value=\"\">any</option>{}</select></p>\n</details>\n</form>\n",
+        "<form class=\"find searchform\" method=\"get\" action=\"/search\" role=\"search\">\n<label class=\"sr\" for=\"q\">Search the notes</label>\n<input id=\"q\" name=\"q\" type=\"search\" value=\"{}\" autocomplete=\"off\" placeholder=\"Words from a note\">\n<button class=\"btn\" type=\"submit\">Search</button>\n<details class=\"opts\"{}><summary>Options</summary>\n<p class=\"row\"><label><input type=\"checkbox\" name=\"history\" value=\"1\"{}> Include superseded, invalidated and expired notes</label></p>\n<p class=\"row\"><label for=\"as_of\">As of</label> <input id=\"as_of\" name=\"as_of\" type=\"text\" value=\"{}\" placeholder=\"YYYY-MM-DD\" size=\"12\"> <label for=\"status\">Status</label> <select id=\"status\" name=\"status\"><option value=\"\">any</option>{}</select></p>\n</details>\n</form>\n",
         esc(q),
         if history || !as_of.is_empty() || !status.is_empty() { " open" } else { "" },
         if history { " checked" } else { "" },
@@ -94,7 +94,7 @@ pub fn show(state: &State, query: &[(String, String)]) -> Reply {
                 for f in &r.found {
                     let status = format!("{:?}", f.status).to_lowercase();
                     out.push_str(&format!(
-                        "<li><div class=\"hit-head\"><a href=\"{}\"><b>{}</b></a> <span class=\"score\">{:.2}</span>{}{}</div><p class=\"path\"><code>{}</code>{}</p><p class=\"snip\">{}</p></li>\n",
+                        "<li><div class=\"hit-head\"><a href=\"{}\"><b>{}</b></a> <span class=\"score\">score {:.2}</span>{}{}</div><p class=\"path\"><code>{}</code>{}</p><p class=\"snip\">{}</p></li>\n",
                         note_href(&f.rel_path),
                         esc(&f.title),
                         f.score,
@@ -102,7 +102,7 @@ pub fn show(state: &State, query: &[(String, String)]) -> Reply {
                         if f.private { " <span class=\"tag private\">private</span>" } else { "" },
                         esc(&f.rel_path),
                         if f.heading.is_empty() { String::new() } else { format!(" <span class=\"sub\">under {}</span>", esc(&f.heading)) },
-                        esc(&f.snippet)
+                        esc(&super::md::plain_snippet(&f.snippet, &f.title))
                     ));
                 }
                 out.push_str("</ol>");

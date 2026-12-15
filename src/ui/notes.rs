@@ -269,8 +269,9 @@ fn body_html(
     let note = Note::parse(rel, raw);
     let wiki = |t: &str| target_of(graph.resolve(t, rel));
     let exists = |p: &str| rels.contains(p);
+    let body = md::drop_leading_title(&note.body, &note.title);
     let text = md::render(
-        &note.body,
+        &body,
         &Links {
             from: rel,
             wiki: &wiki,

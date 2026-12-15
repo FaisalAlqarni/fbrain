@@ -345,7 +345,7 @@ fn the_row_of_a_proposal_for_a_protected_note_says_so_and_a_similar_note_gives_a
     );
     let b = get(&ui, "/").body;
     assert!(b.contains("tag prot\">protected"), "{b}");
-    assert!(b.contains("<span class=\"hi\">0.91</span>"), "{b}");
+    assert!(b.contains("<span class=\"c-score\">0.91</span><span class=\"c-mark\"><span class=\"tag strong\">strong</span>"), "{b}");
     // A similar private note makes the proposal private too.
     assert!(b.contains("tag private"), "{b}");
 }
@@ -503,7 +503,7 @@ fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
     );
     let b = get(&ui, &format!("/review/{}", P1.0)).body;
     assert!(
-        b.contains("<code>projects/shop/pinned.md</code><span class=\"score hi\">0.91</span>"),
+        b.contains("<code>projects/shop/pinned.md</code><span class=\"score\">0.91</span> <span class=\"tag strong\">strong</span>"),
         "{b}"
     );
     assert!(b.contains("tag prot"));
@@ -1179,12 +1179,11 @@ fn the_digest_lists_carbon_copies_by_day_with_why_they_qualified() {
         );
         assert!(b.contains(&format!("name=\"id\" value=\"{id}\"")), "{id}");
     }
-    for rule in RULES {
-        assert!(
-            b.contains(&format!("<span class=\"rule\">{rule}</span>")),
-            "{rule}"
-        );
-    }
+    assert!(
+        b.contains(&format!("Rules passed: {}", RULES.join(", "))),
+        "{b}"
+    );
+    assert!(!b.contains("class=\"rule\""), "{b}");
     assert!(b.contains("no model check") && b.contains("carbon copy"));
     assert!(b.contains("<span class=\"op add\">add</span>"));
     assert!(
@@ -1219,7 +1218,7 @@ fn viewing_the_digest_is_a_look_and_the_inbox_line_follows_it() {
     assert!(first.contains("2 new since you last looked"));
     let second = get(ui, "/auto").body;
     assert_eq!(second.matches("tag new").count(), 0, "{second}");
-    assert!(second.contains("0 new since you last looked"));
+    assert!(!second.contains("new since you last looked"), "{second}");
     assert!(get(ui, "/")
         .body
         .contains("<a href=\"/auto\">2 auto-approved, none new</a>"));
@@ -1341,4 +1340,63 @@ fn without_git_there_is_no_stale_warning() {
     assert_eq!(page.status, 200);
     assert!(!page.body.contains("Stale"), "{}", page.body);
     assert!(page.body.contains("class=\"dl add\""));
+}
+
+#[test]
+fn the_tags_follow_the_title_and_a_strong_match_gets_a_chip_with_its_own_column() {
+    let ui = start("", &[]);
+    put_proposal(
+        &ui.brain,
+        &(
+            "20261215T100000Z-pinned",
+            "update",
+            "projects/shop/pinned.md",
+            "codex",
+            "r",
+            "# Pinned rules\n\nShip on Sunday.\n",
+        ),
+        "[{path: projects/shop/notes.md, score: 0.91, protected: false}, {path: me/salary.md, score: 0.5, protected: false}]",
+    );
+    let b = get(&ui, "/").body;
+    // Title, then its tags, in the same cell; the path below.
+    assert!(
+        b.contains("<span class=\"c-what\"><span class=\"t\"><b>Pinned rules</b> <span class=\"tag private\">private</span> <span class=\"tag prot\">protected</span></span><code>projects/shop/pinned.md</code></span>"),
+        "{b}"
+    );
+    // Similar, with the strong chip after it and nothing red but its border.
+    assert!(
+        b.contains("<span>Similar</span>") && !b.contains("<span>Match</span>"),
+        "{b}"
+    );
+    assert!(!b.contains("class=\"hi\""));
+    // A weak match has no chip.
+    let weak = start("", &[P2]);
+    put_proposal(
+        &weak.brain,
+        &("20261215T120000Z-w", "add", "a/w.md", "x", "r", "# W\n"),
+        "[{path: projects/shop/notes.md, score: 0.55, protected: false}]",
+    );
+    assert!(!get(&weak, "/").body.contains("tag strong"));
+}
+
+#[test]
+fn a_digest_card_has_a_bold_title_the_path_below_and_the_rules_in_one_line() {
+    let a = auto_ui("[auto_approve]\nenabled = true\n");
+    a.propose("projects/shop/work-log/a.md", "codex", CATS, None);
+    let b = get(&a.ui, "/auto").body;
+    assert!(b.contains("<b>a</b>"), "{b}");
+    assert!(
+        b.contains("<p class=\"c-path\"><code>projects/shop/work-log/a.md</code></p>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<p class=\"c-rules\">Rules passed: enabled, safe-target"),
+        "{b}"
+    );
+    assert!(!b.contains("class=\"rule\""), "{b}");
+    assert!(b.contains("1 new since you last looked"));
+    // Nothing new, no line.
+    assert!(!get(&a.ui, "/auto")
+        .body
+        .contains("new since you last looked"));
 }

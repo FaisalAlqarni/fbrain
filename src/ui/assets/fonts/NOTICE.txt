@@ -1,0 +1,4 @@
+homemade-apple.woff2 is the Latin subset of Homemade Apple, from Google Fonts.
+Copyright (c) 2010 by Font Diner, Inc. All rights reserved.
+Licensed under the Apache License, Version 2.0 (LICENSE.txt in this folder).
+It is used for the signature on the decision bar of `fbrain ui`.
