@@ -1,5 +1,6 @@
 //! The command surface. Each subcommand calls into the library modules.
 
+use crate::auto;
 use crate::brain::{self, Brain};
 use crate::config::{self, UserConfig};
 use crate::doctor::{self, Level};
@@ -267,8 +268,20 @@ pub enum Command {
         #[arg(long, value_name = "YYYY-MM-DD")]
         today: Option<String>,
     },
-    /// List pending proposals, oldest first
-    Inbox,
+    /// List pending proposals, oldest first, and the changes fbrain approved on its own that can still be undone
+    Inbox {
+        /// Count this as the owner's look, also without a terminal; only Faisal passes this
+        #[arg(long, hide = true)]
+        yes_i_am_faisal: bool,
+    },
+    /// Revert a change fbrain approved on its own and put its proposal back in the inbox
+    Undo {
+        /// The proposal id (see the auto-approved section of `fbrain inbox`)
+        id: String,
+        /// Run without a terminal or from an agent session; only Faisal passes this
+        #[arg(long, hide = true)]
+        yes_i_am_faisal: bool,
+    },
     /// Review pending proposals, oldest first; with an id and one decision flag, decide that one
     #[command(group(clap::ArgGroup::new("decision").args(["approve", "edit", "merge_into", "supersede_candidate", "reject"])))]
     Review {
@@ -829,9 +842,20 @@ pub fn run(cli: Cli) -> Result<()> {
                 },
             )?;
             let index = propose_index(&brain)?;
-            let p = proposals::propose(&brain, &index, input, owner_surface())?;
+            let (p, scan) = proposals::propose_scanned(&brain, &index, input, owner_surface())?;
+            let auto = auto::on_propose(&brain, &p, scan);
             if cli.json {
-                println!("{}", serde_json::to_string(&p)?);
+                let mut v = serde_json::to_value(&p)?;
+                if let Some(a) = &auto {
+                    v["auto"] = a.json();
+                }
+                println!("{v}");
+            } else if let Some(auto::Outcome::Approved { commit, .. }) = &auto {
+                let sha = commit.as_deref().map(|c| &c[..c.len().min(7)]);
+                match sha {
+                    Some(s) => println!("auto-approved {} ({s})", review::escape(&p.id)),
+                    None => println!("auto-approved {}", review::escape(&p.id)),
+                }
             } else {
                 println!("proposed {}", p.rel_path);
                 for c in &p.conflicts {
@@ -839,6 +863,9 @@ pub fn run(cli: Cli) -> Result<()> {
                         "  may conflict: {} (score {:.2}, protected {})",
                         c.rel_path, c.score, c.protected
                     );
+                }
+                if let Some(auto::Outcome::Kept { reason }) = &auto {
+                    println!("kept for review: {}", review::escape_text(reason));
                 }
             }
             Ok(())
@@ -984,11 +1011,27 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Inbox => {
-            let brain = open_brain(cli.brain.as_deref())?;
+        Command::Inbox { yes_i_am_faisal } => {
+            let mut brain = open_brain(cli.brain.as_deref())?;
+            brain.path = brain.path.canonicalize().unwrap_or(brain.path);
             let list = proposals::list(&brain)?;
+            let digest = match auto::digest(&brain) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!(
+                        "cannot read the auto-approved changes: {}",
+                        review::escape_text(&format!("{e:#}"))
+                    );
+                    Vec::new()
+                }
+            };
             if cli.json {
-                println!("{}", serde_json::to_string(&list)?);
+                // The list alone as before; an object once automatic approval is in use.
+                if digest.is_empty() && config::auto_approve(&brain).is_none() {
+                    println!("{}", serde_json::to_string(&list)?);
+                } else {
+                    println!("{}", json!({"pending": list, "auto_approved": digest}));
+                }
             } else {
                 for p in &list {
                     println!(
@@ -999,6 +1042,51 @@ pub fn run(cli: Cli) -> Result<()> {
                         p.conflicts.len()
                     );
                 }
+                if !digest.is_empty() {
+                    println!(
+                        "auto-approved (undo within {} days):",
+                        config::undo_days(&brain)
+                    );
+                    for e in &digest {
+                        println!(
+                            "  {}  {}  rules {}  model {}  {}  {} left{}",
+                            review::escape(&e.id),
+                            review::escape(&e.path),
+                            review::escape(&e.rules.join(",")),
+                            review::escape(&e.model),
+                            &e.sha[..e.sha.len().min(7)],
+                            if e.days_left == 1 {
+                                "1 day".to_string()
+                            } else {
+                                format!("{} days", e.days_left)
+                            },
+                            if e.new { "  new" } else { "" }
+                        );
+                    }
+                }
+            }
+            // Only the owner's look moves the "new" mark; an agent listing the inbox does not.
+            if yes_i_am_faisal || owner() {
+                auto::mark_seen(&brain);
+            }
+            Ok(())
+        }
+        Command::Undo {
+            id,
+            yes_i_am_faisal,
+        } => {
+            guard(yes_i_am_faisal)?;
+            let mut brain = open_brain(cli.brain.as_deref())?;
+            brain.path = brain.path.canonicalize().unwrap_or(brain.path);
+            let sha = auto::undo(&brain, &id)?;
+            if cli.json {
+                println!("{}", json!({"undone": id, "commit": sha}));
+            } else {
+                println!(
+                    "undone {} ({})",
+                    review::escape(&id),
+                    &sha[..sha.len().min(7)]
+                );
             }
             Ok(())
         }

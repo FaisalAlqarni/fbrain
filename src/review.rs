@@ -836,6 +836,16 @@ fn first_protected(brain: &Brain, p: &Proposal, guard: &[String]) -> Result<Opti
 
 /// Applies one decision to one proposal: writes, commits, then deletes the proposal file.
 pub fn apply(brain: &Brain, proposal_id: &str, decision: Decision) -> Result<Applied> {
+    apply_with(brain, proposal_id, decision, &[])
+}
+
+/// `apply` with `Key: value` trailer lines added to the commit message.
+pub fn apply_with(
+    brain: &Brain,
+    proposal_id: &str,
+    decision: Decision,
+    trailers: &[String],
+) -> Result<Applied> {
     // Before the first write: a git failure must not leave notes changed and uncommitted.
     let git_off = brain.git_unavailable()?;
     let p = match proposals::get(brain, proposal_id) {
@@ -875,6 +885,7 @@ pub fn apply(brain: &Brain, proposal_id: &str, decision: Decision) -> Result<App
         brain,
         &p,
         &format!("fbrain: {verb} {label} ({})", p.id),
+        trailers,
         &changed,
         git_off,
     )
@@ -907,6 +918,7 @@ fn record(
     brain: &Brain,
     p: &Proposal,
     subject: &str,
+    trailers: &[String],
     changed: &[String],
     git_off: Option<String>,
 ) -> Result<Applied> {
@@ -970,7 +982,7 @@ fn record(
             paths.push(p.rel_path.clone());
         }
         if !paths.is_empty() {
-            match brain.git_commit(subject, &paths) {
+            match brain.git_commit_trailers(subject, trailers, &paths) {
                 Ok(sha) => commit = Some(sha),
                 Err(e) => {
                     let tail = match tracked.then(|| brain.git_restore(&p.rel_path)) {

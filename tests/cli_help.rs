@@ -2,7 +2,7 @@
 mod common;
 use common::Sandbox;
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "init",
     "brains",
     "get",
@@ -11,6 +11,7 @@ const COMMANDS: [&str; 16] = [
     "propose",
     "inbox",
     "review",
+    "undo",
     "lint",
     "brief",
     "install",

@@ -319,6 +319,15 @@ fn embed_via_server(
     }
 }
 
+/// What `propose` learned that the proposal file does not store; automatic approval needs it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// The listed scores are cosines from the embedding model, not keyword overlaps.
+    pub scored: bool,
+    /// A note the surface may not see is similar to the proposal. Only computed with scores.
+    pub private_similar: bool,
+}
+
 /// Notes that restate the proposal: raw cosine at or above `conflict_threshold` through the
 /// resident process, else BM25 candidates filtered by `conflict_overlap_min` with the notice.
 /// Notes the surface may not see are never candidates.
@@ -329,25 +338,53 @@ fn conflicts(
     body: &str,
     surface: Surface,
     embed_text: EmbedText,
-) -> Result<Vec<Conflict>> {
+) -> Result<(Vec<Conflict>, Scan)> {
     let snippet: String = body.chars().take(EMBED_CHARS).collect();
-    let visible = |rel: &str| index.file(rel).is_some_and(|f| exposed(f, surface));
-    let why = match embed_text(&snippet)? {
-        Ok(vec) if index.dim() > 0 => {
-            let top = embed::cosine_top(index, &vec, usize::MAX, Some(target))?;
-            let min = config::conflict_threshold(Some(brain));
-            return top
-                .into_iter()
-                .filter(|(rel, s)| is_candidate(rel, target) && visible(rel) && *s >= min)
-                .take(MAX_CONFLICTS)
-                .map(|(rel, s)| conflict(brain, rel, s))
-                .collect();
+    let vec = match embed_text(&snippet)? {
+        Ok(vec) if index.dim() > 0 => Some(vec),
+        Ok(_) => {
+            eprintln!("semantic search off: index has no embeddings, run fbrain reindex");
+            None
         }
-        Ok(_) => "index has no embeddings, run fbrain reindex".to_string(),
-        Err(why) => why,
+        Err(why) => {
+            eprintln!("semantic search off: {why}");
+            None
+        }
     };
-    eprintln!("semantic search off: {why}");
-    keyword_conflicts(brain, index, target, &snippet, surface)
+    let list = |surface: Surface, limit: usize| match &vec {
+        Some(v) => semantic_conflicts(brain, index, target, v, surface, limit),
+        None => keyword_conflicts(brain, index, target, &snippet, surface, limit),
+    };
+    let shown = list(surface, MAX_CONFLICTS)?;
+    // Every similar note counts here, not only the first few the file lists, and a note that
+    // cannot be read counts as private.
+    let private_similar = vec.is_some()
+        && list(Surface::Private, usize::MAX)?
+            .iter()
+            .any(|c| note_at(brain, &c.rel_path).map_or(true, |n| n.is_private()));
+    let scan = Scan {
+        scored: vec.is_some(),
+        private_similar,
+    };
+    Ok((shown, scan))
+}
+
+fn semantic_conflicts(
+    brain: &Brain,
+    index: &Index,
+    target: &str,
+    vec: &[f32],
+    surface: Surface,
+    limit: usize,
+) -> Result<Vec<Conflict>> {
+    let visible = |rel: &str| index.file(rel).is_some_and(|f| exposed(f, surface));
+    let top = embed::cosine_top(index, vec, usize::MAX, Some(target))?;
+    let min = config::conflict_threshold(Some(brain));
+    top.into_iter()
+        .filter(|(rel, s)| is_candidate(rel, target) && visible(rel) && *s >= min)
+        .take(limit)
+        .map(|(rel, s)| conflict(brain, rel, s))
+        .collect()
 }
 
 fn keyword_conflicts(
@@ -356,6 +393,7 @@ fn keyword_conflicts(
     target: &str,
     snippet: &str,
     surface: Surface,
+    limit: usize,
 ) -> Result<Vec<Conflict>> {
     let terms: BTreeSet<String> = text::tokenize(snippet).into_iter().collect();
     if terms.is_empty() {
@@ -376,7 +414,7 @@ fn keyword_conflicts(
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     let min = config::conflict_overlap_min(Some(brain));
     let mut out = Vec::new();
-    for (rel, _) in ranked.into_iter().take(MAX_CONFLICTS) {
+    for (rel, _) in ranked.into_iter().take(limit) {
         let Some(f) = index.file(rel) else { continue };
         let have: BTreeSet<String> = f
             .chunks
@@ -401,6 +439,16 @@ pub fn propose(
     propose_with(brain, index, input, surface, &mut embed_via_server(brain))
 }
 
+/// `propose` that also returns what automatic approval needs to know about the similar notes.
+pub fn propose_scanned(
+    brain: &Brain,
+    index: &Index,
+    input: ProposalInput,
+    surface: Surface,
+) -> Result<(Proposal, Scan)> {
+    propose_scanned_with(brain, index, input, surface, &mut embed_via_server(brain))
+}
+
 /// `propose` with the caller's way to embed the body, for a client that manages its own
 /// connection to the resident process.
 pub fn propose_with(
@@ -410,6 +458,16 @@ pub fn propose_with(
     surface: Surface,
     embed_text: EmbedText,
 ) -> Result<Proposal> {
+    propose_scanned_with(brain, index, input, surface, embed_text).map(|(p, _)| p)
+}
+
+fn propose_scanned_with(
+    brain: &Brain,
+    index: &Index,
+    input: ProposalInput,
+    surface: Surface,
+    embed_text: EmbedText,
+) -> Result<(Proposal, Scan)> {
     // Before `check`, whose "target exists" answer would confirm a note the surface may not see.
     for (raw, what) in [
         (Some(input.target.as_str()), "target"),
@@ -425,7 +483,7 @@ pub fn propose_with(
         }
     }
     let input = check(brain, input)?;
-    let conflicts = conflicts(
+    let (conflicts, scan) = conflicts(
         brain,
         index,
         &input.target,
@@ -489,13 +547,14 @@ pub fn propose_with(
             Ok(mut f) => {
                 f.write_all(content.as_bytes())
                     .with_context(|| format!("cannot write {}", file.display()))?;
-                return Ok(Proposal {
+                let p = Proposal {
                     rel_path: format!("{INBOX}/{id}.md"),
                     id,
                     input: fm.input,
                     conflicts: fm.conflicts,
                     conflicts_protected,
-                });
+                };
+                return Ok((p, scan));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e).with_context(|| format!("cannot create {}", file.display())),

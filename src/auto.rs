@@ -2,10 +2,15 @@
 //! with `[auto_approve]`. `check` is a pure function of the proposal and what is known about the
 //! brain. Every rule fails toward the inbox: a doubt, an error or a missing fact is `Manual`.
 
-use crate::config::AutoApprove;
+use crate::brain::Brain;
+use crate::config::{self, AutoApprove};
 use crate::note::{split_frontmatter, Note};
 use crate::onboard::redact;
-use crate::proposals::{Conflict, Op, ProposalInput};
+use crate::proposals::{self, Conflict, Op, Proposal, ProposalInput, Scan};
+use crate::review::{self, escape, escape_text, Decision};
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use std::path::PathBuf;
 
 /// What `check` decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,6 +239,417 @@ fn op_word(op: Op) -> &'static str {
         Op::Supersede => "supersede",
         Op::Invalidate => "invalidate",
     }
+}
+
+/// What happened to a proposal at `propose` time when automatic approval is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// Approved and committed (`commit` is the full sha) with these rules and model verdict.
+    Approved {
+        commit: Option<String>,
+        rules: Vec<&'static str>,
+        model: String,
+    },
+    /// Left in the inbox for the owner.
+    Kept { reason: String },
+}
+
+impl Outcome {
+    /// The `"auto"` member of `propose --json`.
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Outcome::Approved {
+                commit,
+                rules,
+                model,
+            } => serde_json::json!({
+                "approved": true, "commit": commit, "rules": rules, "model": model
+            }),
+            Outcome::Kept { reason } => serde_json::json!({"approved": false, "reason": reason}),
+        }
+    }
+}
+
+fn kept(reason: impl Into<String>) -> Outcome {
+    Outcome::Kept {
+        reason: reason.into(),
+    }
+}
+
+/// Runs automatic approval for a proposal `propose` just wrote. `None` when `[auto_approve]` is
+/// absent or off. Any error leaves the proposal in the inbox and is the reason given.
+pub fn on_propose(brain: &Brain, p: &Proposal, scan: Scan) -> Option<Outcome> {
+    let cfg = config::auto_approve(brain)?;
+    Some(match decide(brain, cfg, p, scan) {
+        Ok(o) => o,
+        Err(e) => kept(format!(
+            "could not approve it automatically: {}",
+            escape_text(&format!("{e:#}"))
+        )),
+    })
+}
+
+fn decide(brain: &Brain, cfg: &AutoApprove, p: &Proposal, scan: Scan) -> Result<Outcome> {
+    // Without git there is no commit to undo and no digest.
+    if brain.git_unavailable()?.is_some() {
+        return Ok(kept(
+            "the brain is not a git repository, so a change could not be undone",
+        ));
+    }
+    let rel = proposals::note_target(brain, &p.input.target, "target")?;
+    let target = if brain.path.join(&rel).is_file() {
+        Some(proposals::note_at(brain, &rel)?)
+    } else {
+        None
+    };
+    let facts = Facts {
+        input: &p.input,
+        conflicts: &p.conflicts,
+        scored: scan.scored,
+        private_similar: scan.private_similar,
+        protected: p.conflicts_protected,
+        target: target.as_ref(),
+    };
+    let rules = match check(cfg, &facts) {
+        Verdict::Manual { reason } => return Ok(kept(reason)),
+        Verdict::Auto { rules } => rules,
+    };
+    let model = "none".to_string();
+
+    // The proposal goes into history first, so that undoing the approval commit puts the file
+    // back in the inbox.
+    let file = p.rel_path.clone();
+    let paths = std::slice::from_ref(&file);
+    brain
+        .git_add(paths)
+        .context("could not commit the proposal (is inbox/ ignored by git?)")?;
+    let subject = format!("fbrain: propose {}", escape(&p.id));
+    if let Err(e) = brain.git_commit(&subject, paths) {
+        let _ = brain.git_unstage(&file);
+        return Err(e.context("could not commit the proposal"));
+    }
+    let trailers = vec![
+        format!("{AUTO}: rules={}; model={model}", rules.join(",")),
+        format!("{PROPOSER}: {}", trailer_value(&p.input.proposed_by)),
+    ];
+    let applied = review::apply_with(brain, &p.id, Decision::Approve { force: false }, &trailers)?;
+    Ok(Outcome::Approved {
+        commit: applied.commit,
+        rules,
+        model,
+    })
+}
+
+/// A value that is safe in a commit trailer: one line, no control characters, at most 100 chars.
+fn trailer_value(s: &str) -> String {
+    let v: String = escape(s.trim()).chars().take(100).collect();
+    if v.is_empty() {
+        "unknown".into()
+    } else {
+        v
+    }
+}
+
+const AUTO: &str = "fbrain-auto";
+const PROPOSER: &str = "fbrain-proposer";
+const UNDO: &str = "fbrain-undo";
+
+/// A change fbrain approved on its own, read from the git log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Entry {
+    pub id: String,
+    pub path: String,
+    pub rules: Vec<String>,
+    pub model: String,
+    pub sha: String,
+    /// Commit time, seconds since the epoch.
+    pub committed_at: i64,
+    /// Whole days of the undo window left (at least 1 while it is open).
+    pub days_left: i64,
+    /// Committed after the owner last looked at the inbox.
+    pub new: bool,
+}
+
+/// A commit with a trailer of ours.
+struct Commit {
+    sha: String,
+    at: i64,
+    subject: String,
+    trailers: Vec<(String, String)>,
+}
+
+/// The `Key: value` lines of the last paragraph of a commit message that has a subject and
+/// nothing but such lines there; empty when the message has no trailer block.
+fn trailers(msg: &str) -> Vec<(String, String)> {
+    let Some((_, last)) = msg.trim_end().rsplit_once("\n\n") else {
+        return Vec::new();
+    };
+    last.lines()
+        .map(|l| {
+            l.split_once(": ")
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+fn commits(brain: &Brain) -> Result<Vec<Commit>> {
+    let out = brain.git_run(
+        &[
+            "log",
+            "--format=%H%x1f%ct%x1f%B%x1e",
+            "--grep=^fbrain-auto: ",
+            "--grep=^fbrain-undo: ",
+        ],
+        &[],
+    );
+    let out = match out {
+        Ok(o) => o,
+        Err(e) if e.to_string().contains("does not have any commits") => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut list = Vec::new();
+    for rec in out.split('\x1e') {
+        let mut f = rec.trim_start_matches('\n').splitn(3, '\x1f');
+        let (Some(sha), Some(at), Some(msg)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let Ok(at) = at.parse() else { continue };
+        list.push(Commit {
+            sha: sha.to_string(),
+            at,
+            subject: msg.lines().next().unwrap_or_default().to_string(),
+            trailers: trailers(msg),
+        });
+    }
+    Ok(list)
+}
+
+/// A commit of ours that is not undone, with the values its trailer holds.
+struct Auto {
+    sha: String,
+    at: i64,
+    id: String,
+    path: String,
+    rules: Vec<String>,
+    model: String,
+}
+
+/// Every auto-approved change in the log, newest first, minus the ones an undo commit names.
+fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<String>)> {
+    let all = commits(brain)?;
+    let value = |c: &Commit, key: &str| {
+        c.trailers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.clone())
+    };
+    let undone: Vec<String> = all.iter().filter_map(|c| value(c, UNDO)).collect();
+    let mut out = Vec::new();
+    for c in &all {
+        let Some(t) = value(c, AUTO) else { continue };
+        // `fbrain: <verb> <path> (<id>)`
+        let Some((head, id)) = c
+            .subject
+            .strip_prefix("fbrain: ")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.rsplit_once(" ("))
+        else {
+            continue;
+        };
+        let path = head.split_once(' ').map_or(head, |(_, p)| p);
+        let (mut rules, mut model) = (Vec::new(), "none".to_string());
+        for part in t.split("; ") {
+            match part.split_once('=') {
+                Some(("rules", r)) => rules = r.split(',').map(str::to_string).collect(),
+                Some(("model", m)) => model = m.to_string(),
+                _ => {}
+            }
+        }
+        out.push(Auto {
+            sha: c.sha.clone(),
+            at: c.at,
+            id: id.to_string(),
+            path: path.to_string(),
+            rules,
+            model,
+        });
+    }
+    Ok((out, undone))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The changes fbrain approved on its own that can still be undone, newest first. Empty when
+/// the brain is not in git.
+pub fn digest(brain: &Brain) -> Result<Vec<Entry>> {
+    if brain.git_unavailable()?.is_some() {
+        return Ok(Vec::new());
+    }
+    let window = i64::from(config::undo_days(brain)) * 86400;
+    let (now, seen) = (now_secs(), last_seen(brain));
+    let (list, undone) = auto_commits(brain)?;
+    Ok(list
+        .into_iter()
+        .filter(|a| !undone.contains(&a.sha))
+        .filter_map(|a| {
+            let left = window - (now - a.at);
+            (left > 0).then(|| Entry {
+                new: seen.is_none_or(|s| a.at > s),
+                days_left: (left + 86399) / 86400,
+                id: a.id,
+                path: a.path,
+                rules: a.rules,
+                model: a.model,
+                sha: a.sha,
+                committed_at: a.at,
+            })
+        })
+        .collect())
+}
+
+/// Where the time of the owner's last `fbrain inbox` is kept: the cache folder, not the brain.
+fn seen_file(brain: &Brain) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let root = brain
+        .path
+        .canonicalize()
+        .unwrap_or_else(|_| brain.path.clone());
+    let hash = Sha256::digest(root.to_string_lossy().as_bytes());
+    let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Ok(config::cache_dir()?.join("inbox-seen").join(name))
+}
+
+/// Seconds since the epoch when the owner last viewed the inbox, if they did.
+pub fn last_seen(brain: &Brain) -> Option<i64> {
+    std::fs::read_to_string(seen_file(brain).ok()?)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Records that the owner is looking at the inbox now. A failure only means everything shows as
+/// new next time.
+pub fn mark_seen(brain: &Brain) {
+    let write = || -> Result<()> {
+        let file = seen_file(brain)?;
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&file, now_secs().to_string())?;
+        Ok(())
+    };
+    if let Err(e) = write() {
+        eprintln!("warning: could not record this view: {e:#}");
+    }
+}
+
+/// Reverts the auto-approved change of proposal `id` with a commit `undo <id>`; the proposal
+/// file comes back in the inbox. Returns the new commit's sha. Refuses, touching nothing, when
+/// the change is not ours, is older than `undo_days`, was undone, a file it touched has
+/// uncommitted changes, or the revert does not apply cleanly.
+pub fn undo(brain: &Brain, id: &str) -> Result<String> {
+    brain
+        .git_unavailable()?
+        .map_or(Ok(()), |why| bail!("undo needs git: {why}"))?;
+    let (list, undone) = auto_commits(brain)?;
+    let Some(found) = list.iter().find(|a| a.id == id) else {
+        bail!("no auto-approved change for proposal {}", escape(id));
+    };
+    if undone.contains(&found.sha) {
+        bail!("{} was already undone", escape(id));
+    }
+    let days = config::undo_days(brain);
+    let elapsed = (now_secs() - found.at).max(0);
+    if elapsed >= i64::from(days) * 86400 {
+        bail!(
+            "{} was approved {} days ago; changes can be undone for {days} days",
+            escape(id),
+            elapsed / 86400
+        );
+    }
+    let sha = found.sha.clone();
+    let names = brain.git_run(
+        &[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-z",
+            &sha,
+        ],
+        &[],
+    )?;
+    let paths: Vec<String> = names
+        .split('\0')
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect();
+    if paths.is_empty()
+        || paths
+            .iter()
+            .any(|p| p.starts_with("../") || p.contains("/../"))
+    {
+        bail!(
+            "cannot undo {}: the commit lists no usable files",
+            escape(id)
+        );
+    }
+    let dirty = brain.git_run(&["status", "--porcelain"], &paths)?;
+    if !dirty.trim().is_empty() {
+        bail!(
+            "cannot undo {}: uncommitted changes in {}",
+            escape(id),
+            escape(&paths.join(", "))
+        );
+    }
+    if let Err(e) = brain.git_run(&["revert", "--no-commit", &sha], &[]) {
+        put_back(brain, &paths)?;
+        bail!(
+            "cannot undo {}: a later change to the same notes does not revert cleanly ({}); nothing was changed",
+            escape(id),
+            escape_text(&format!("{e:#}")).lines().next().unwrap_or_default()
+        );
+    }
+    let trailer = [format!("{UNDO}: {sha}")];
+    match brain.git_commit_trailers(&format!("undo {}", escape(id)), &trailer, &paths) {
+        Ok(new) => Ok(new),
+        Err(e) => {
+            put_back(brain, &paths)?;
+            Err(e.context(format!("cannot undo {}; nothing was changed", escape(id))))
+        }
+    }
+}
+
+/// Puts `paths` back as HEAD has them (they were clean before the revert started), and removes
+/// the ones HEAD does not have.
+fn put_back(brain: &Brain, paths: &[String]) -> Result<()> {
+    for p in paths {
+        let one = std::slice::from_ref(p);
+        let _ = brain.git_run(&["reset", "-q", "HEAD"], one);
+        if brain
+            .git_run(&["cat-file", "-e", &format!("HEAD:{p}")], &[])
+            .is_ok()
+        {
+            brain.git_run(&["checkout", "HEAD"], one)?;
+        } else {
+            let _ = std::fs::remove_file(brain.path.join(p));
+        }
+    }
+    let left = brain.git_run(&["status", "--porcelain"], paths)?;
+    if !left.trim().is_empty() {
+        bail!(
+            "the revert left changes in {}; run git status in the brain",
+            escape(&paths.join(", "))
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -628,6 +1044,34 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    #[test]
+    fn trailers_are_the_key_value_lines_of_the_last_paragraph_only() {
+        let msg =
+            "fbrain: add a.md (x)\n\nfbrain-auto: rules=a,b; model=none\nfbrain-proposer: codex\n";
+        assert_eq!(
+            trailers(msg),
+            vec![
+                (
+                    "fbrain-auto".to_string(),
+                    "rules=a,b; model=none".to_string()
+                ),
+                ("fbrain-proposer".to_string(), "codex".to_string())
+            ]
+        );
+        // A subject alone, or a last paragraph with prose in it, has no trailers.
+        assert!(trailers("fbrain-auto: x\n").is_empty());
+        assert!(trailers("subject\n\nsome prose\nfbrain-auto: x\n").is_empty());
+        assert!(trailers("fbrain-auto: x\n\nbody text\n").is_empty());
+    }
+
+    #[test]
+    fn a_trailer_value_is_one_short_line() {
+        assert_eq!(trailer_value("  codex "), "codex");
+        assert_eq!(trailer_value(""), "unknown");
+        assert_eq!(trailer_value("a\nfbrain-auto: x"), "a\\x0afbrain-auto: x");
+        assert_eq!(trailer_value(&"x".repeat(300)).len(), 100);
     }
 
     #[test]

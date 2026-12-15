@@ -201,8 +201,33 @@ impl Brain {
 
     /// Commits only `rels`, so anything else already staged stays staged. Returns the new sha.
     pub fn git_commit(&self, subject: &str, rels: &[String]) -> Result<String> {
-        self.git(&["commit", "-q", "--only", "-m", subject], rels)?;
+        self.git_commit_trailers(subject, &[], rels)
+    }
+
+    /// `git_commit` with `Key: value` trailer lines in a paragraph after the subject.
+    pub fn git_commit_trailers(
+        &self,
+        subject: &str,
+        trailers: &[String],
+        rels: &[String],
+    ) -> Result<String> {
+        let block = trailers.join("\n");
+        let mut args = vec!["commit", "-q", "--only", "-m", subject];
+        if !trailers.is_empty() {
+            args.extend(["-m", &block]);
+        }
+        self.git(&args, rels)?;
         Ok(self.git(&["rev-parse", "HEAD"], &[])?.trim().to_string())
+    }
+
+    /// Takes `rel` out of the index and leaves the file as it is.
+    pub fn git_unstage(&self, rel: &str) -> Result<()> {
+        self.git(&["rm", "--cached", "-q"], &[rel.into()]).map(drop)
+    }
+
+    /// Runs any git command in the brain with `paths` after `--`; stdout on success.
+    pub(crate) fn git_run(&self, args: &[&str], paths: &[String]) -> Result<String> {
+        self.git(args, paths)
     }
 
     /// The latest commit that touched `rel`; `None` when it has none.
