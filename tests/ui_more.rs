@@ -500,3 +500,202 @@ fn search_escapes_what_was_typed_and_what_it_finds() {
     );
     assert_inert(&r.body, "options");
 }
+
+// ---------- health ----------
+
+/// A brain with findings: a retired note without `valid_to` (fixable), a link that does not
+/// resolve (not fixable), and no INDEX.md (fixable).
+fn health_ui() -> Ui {
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "",
+        &[
+            (
+                "projects/shop/old.md",
+                &note(
+                    "status: superseded\n",
+                    "# Old shop\n\nSold coffee. See [[new]].\n",
+                ),
+            ),
+            (
+                "projects/shop/new.md",
+                &note(
+                    "status: active\n",
+                    "# New shop\n\nSells tea. See [[nowhere]].\n",
+                ),
+            ),
+        ],
+    );
+    start_with(sb, b)
+}
+
+#[test]
+fn health_shows_the_checks_the_findings_and_what_is_installed() {
+    let ui = health_ui();
+    let r = get(&ui, "/health");
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    assert_no_inline_code(b, "/health");
+    // doctor: brain ok, the model not downloaded in this sandbox, index age.
+    assert!(b.contains("<th scope=\"row\">brain</th>"), "{b}");
+    assert!(
+        b.contains("<th scope=\"row\">model</th>") && b.contains("lvl fail"),
+        "{b}"
+    );
+    assert!(b.contains("index: "), "{b}");
+    // Nothing installed yet.
+    assert!(b.contains("Nothing is installed."), "{b}");
+    // lint: grouped by rule, with the fixable ones marked and a Fix button.
+    assert!(
+        b.contains("A retired note has no valid_to") && b.contains("A link does not resolve"),
+        "{b}"
+    );
+    assert!(b.contains("INDEX.md is out of date"));
+    assert!(
+        b.contains("<code>projects/shop/new.md</code></a> [[nowhere]] does not resolve"),
+        "{b}"
+    );
+    assert!(b.contains("<span class=\"tag\">fixable</span>"));
+    assert!(
+        b.contains("action=\"/health/fix\"") && b.contains(">Fix 2</button>"),
+        "{b}"
+    );
+    // After an install the hooks are listed per harness.
+    ui.sb
+        .cmd()
+        .args(["install", "claude-code"])
+        .assert()
+        .success();
+    let b = get(&ui, "/health").body;
+    assert!(
+        b.contains("<th scope=\"row\">claude-code</th>") && b.contains("entries present"),
+        "{b}"
+    );
+}
+
+#[test]
+fn the_fix_button_does_what_lint_fix_does_and_says_what_changed() {
+    let ui = health_ui();
+    // The same brain fixed by the CLI, for comparison.
+    let sb2 = Sandbox::new();
+    let b2 = brain_with(
+        &sb2,
+        "",
+        &[
+            (
+                "projects/shop/old.md",
+                &note(
+                    "status: superseded\n",
+                    "# Old shop\n\nSold coffee. See [[new]].\n",
+                ),
+            ),
+            (
+                "projects/shop/new.md",
+                &note(
+                    "status: active\n",
+                    "# New shop\n\nSells tea. See [[nowhere]].\n",
+                ),
+            ),
+        ],
+    );
+    sb2.cmd()
+        .arg("--brain")
+        .arg(&b2)
+        .args(["lint", "--fix", "--yes-i-am-faisal"])
+        .assert()
+        .success();
+    let r = post(&ui, "/health/fix", &[]);
+    let to = location(&r);
+    assert_eq!(to, "/health?done=1");
+    let page = get(&ui, &to).body;
+    assert!(
+        page.contains("class=\"notice\"")
+            && page.contains("Fixed L008 projects/shop/old.md (no valid_to)"),
+        "{page}"
+    );
+    assert!(page.contains("L010 INDEX.md"), "{page}");
+    let sha = git_out(&ui.brain, &["rev-parse", "HEAD"]);
+    assert!(
+        page.contains(&format!("Committed {}.", &sha.trim()[..7])),
+        "{page}"
+    );
+    // The same commit subject and the same files as the CLI made.
+    let subject = |d: &std::path::Path| git_out(d, &["log", "-1", "--format=%s"]);
+    assert_eq!(subject(&ui.brain), subject(&b2));
+    assert_eq!(subject(&ui.brain).trim(), "fbrain: lint --fix (L008, L010)");
+    let files = |d: &std::path::Path| git_out(d, &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files(&ui.brain), files(&b2));
+    assert!(read(&ui.brain, "projects/shop/old.md").contains("valid_to:"));
+    assert_eq!(
+        read(&ui.brain, "projects/shop/old.md").lines().count(),
+        read(&b2, "projects/shop/old.md").lines().count()
+    );
+    // What is left is only what needs a person, and there is nothing more to fix.
+    let b = get(&ui, "/health").body;
+    assert!(
+        b.contains("A link does not resolve") && !b.contains("action=\"/health/fix\""),
+        "{b}"
+    );
+    let r = post(&ui, "/health/fix", &[]);
+    let page = get(&ui, &location(&r)).body;
+    assert!(page.contains("Nothing needed fixing."), "{page}");
+}
+
+#[test]
+fn a_fix_that_cannot_run_says_why_and_changes_nothing() {
+    let ui = health_ui();
+    // An uncommitted edit to a note the fix would rewrite.
+    write(
+        &ui.brain,
+        "projects/shop/old.md",
+        "---\nstatus: superseded\n---\n# Old shop\n\nEdited by hand.\n",
+    );
+    let before = git_out(&ui.brain, &["rev-parse", "HEAD"]);
+    let r = post(&ui, "/health/fix", &[]);
+    let page = get(&ui, &location(&r)).body;
+    assert!(
+        page.contains("class=\"notice bad\"")
+            && page.contains("Not fixed:")
+            && page.contains("uncommitted"),
+        "{page}"
+    );
+    assert_eq!(git_out(&ui.brain, &["rev-parse", "HEAD"]), before);
+    assert!(read(&ui.brain, "projects/shop/old.md").contains("Edited by hand."));
+}
+
+#[test]
+fn a_write_to_the_fix_route_needs_our_own_origin_and_only_a_post() {
+    let ui = health_ui();
+    let before = git_out(&ui.brain, &["rev-parse", "HEAD"]);
+    for from in [
+        None,
+        Some(("Origin", "http://evil.example".to_string())),
+        Some(("Origin", "null".to_string())),
+    ] {
+        assert_eq!(post_from(&ui, "/health/fix", &[], from).status, 403);
+    }
+    assert_eq!(get(&ui, "/health/fix").status, 405);
+    assert_eq!(git_out(&ui.brain, &["rev-parse", "HEAD"]), before);
+    assert!(!ui.brain.join("INDEX.md").exists());
+}
+
+#[test]
+fn health_escapes_hostile_note_names_and_findings() {
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "",
+        &[(
+            "a<img-src=x>.md",
+            &note("status: superseded\n", "# <script>alert(1)</script>\n\n[[<b>boom</b>\"'<script>alert(1)</script>]] <iframe src=x>\n"),
+        )],
+    );
+    let ui = start_with(sb, b);
+    let r = get(&ui, "/health");
+    assert_eq!(r.status, 200);
+    assert_inert(&r.body, "/health");
+    assert!(r.body.contains("&lt;img-src=x&gt;.md"), "{}", r.body);
+    let r = post(&ui, "/health/fix", &[]);
+    assert_inert(&get(&ui, &location(&r)).body, "after the fix");
+}

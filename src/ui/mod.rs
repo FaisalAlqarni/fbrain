@@ -9,6 +9,7 @@ mod data;
 mod decide;
 mod diff;
 mod digest;
+mod health;
 mod html;
 mod inbox;
 mod md;
@@ -248,6 +249,13 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
                 .collect()
         })
         .unwrap_or_default();
+    if path == "/health/fix" {
+        return if method == Method::Post {
+            health::fix(state, request)
+        } else {
+            method_not_allowed("POST")
+        };
+    }
     if path == "/auto/undo" {
         return if method == Method::Post {
             digest::undo(state, request)
@@ -295,6 +303,7 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
         Some(Screen::Auto) if reading => digest::show(state, &query),
         Some(Screen::Notes) if reading => notes::list(state, &query),
         Some(Screen::Search) if reading => searchpage::show(state, &query),
+        Some(Screen::Health) if reading => health::show(state, &query),
         Some(screen) if reading => Reply::html(200, views::screen(screen, &state.ctx())),
         Some(_) => method_not_allowed("GET, HEAD"),
         None => Reply::refuse(404, "Not found", "There is nothing at this address."),

@@ -465,6 +465,21 @@ select { font: inherit; color: var(--ink); background: var(--bg); border: 1px so
 .hits .path { margin: 2px 0; }
 .snip { margin: 2px 0 0; max-width: 80ch; overflow-wrap: anywhere; color: var(--ink); }
 
+/* Health */
+.checks { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.checks td, .checks th { text-align: left; vertical-align: top; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.checks th { font-family: var(--mono); font-weight: 500; white-space: nowrap; }
+.checks td:last-child { width: 100%; }
+.lvl { display: inline-block; min-width: 3.2em; text-align: center; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; padding: 0 6px; border: 1px solid currentColor; border-radius: 3px; }
+.lvl.ok { color: var(--ok); }
+.lvl.warn { color: var(--warn); }
+.lvl.fail { color: var(--crit); }
+.fixform { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 0 0 12px; }
+section h3 { margin: 16px 0 4px; font-size: 13.5px; }
+.issues { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.issues li { overflow-wrap: anywhere; }
+.issues code { font-size: 12px; }
+
 /* Below 980px the rail becomes a top bar. */
 @media (max-width: 980px) {
   .app { grid-template-columns: 1fr; min-height: 0; }
