@@ -7,8 +7,8 @@
 
 mod data;
 mod decide;
-mod digest;
 mod diff;
+mod digest;
 mod html;
 mod inbox;
 mod prefs;
@@ -111,12 +111,18 @@ impl State {
     /// The flash with number `n`, if it is still kept.
     fn flash(&self, n: u64) -> Option<Flash> {
         let f = self.flashes.lock().unwrap_or_else(|e| e.into_inner());
-        f.items.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone())
+        f.items
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map(|(_, v)| v.clone())
     }
 
     /// The flash a page was sent to with `?done=<n>`.
     fn flash_of(&self, query: &[(String, String)]) -> Option<Flash> {
-        field(query, "done")?.parse().ok().and_then(|n| self.flash(n))
+        field(query, "done")?
+            .parse()
+            .ok()
+            .and_then(|n| self.flash(n))
     }
 
     /// What a page needs, read fresh for each request.

@@ -67,10 +67,7 @@ fn item(brain: &Brain, q: &Queued) -> Item {
 /// The kind chip: one fixed colour per kind, on every screen, and always the word as well.
 pub fn kind_chip(op: Option<Op>) -> String {
     match op {
-        Some(op) => format!(
-            "<span class=\"op {w}\">{w}</span>",
-            w = op_word(op)
-        ),
+        Some(op) => format!("<span class=\"op {w}\">{w}</span>", w = op_word(op)),
         None => "<span class=\"op bad\">unreadable</span>".to_string(),
     }
 }
@@ -161,7 +158,7 @@ pub fn render(brain: &Brain, notice: &str) -> String {
             )
         }
     };
-    let strong = crate::config::conflict_threshold(Some(brain));
+    let strong = data::strong_score(brain);
     let mut out = String::from(notice);
     out.push_str(&auto_line(brain));
     if queue.is_empty() {

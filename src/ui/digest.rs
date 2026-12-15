@@ -71,7 +71,11 @@ fn render(brain: &Brain, list: &[Entry], notice_html: &str) -> String {
         "<p class=\"sub\">fbrain approved these on its own, by your rules. You can undo each one for {undo_days} days.</p>\n{notice_html}"
     );
     if list.is_empty() {
-        let enabled = brain.config.auto_approve.as_ref().is_some_and(|a| a.enabled);
+        let enabled = brain
+            .config
+            .auto_approve
+            .as_ref()
+            .is_some_and(|a| a.enabled);
         let why = if enabled {
             format!("Nothing has been approved automatically in the last {undo_days} days.")
         } else {

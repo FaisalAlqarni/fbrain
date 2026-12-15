@@ -818,7 +818,9 @@ fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<Commit>)> {
             rules,
             model,
             proposer: c.trailer(PROPOSER).unwrap_or_default().to_string(),
-            op: head.split_once(' ').map_or(String::new(), |(v, _)| v.to_string()),
+            op: head
+                .split_once(' ')
+                .map_or(String::new(), |(v, _)| v.to_string()),
         });
     }
     Ok((out, all))

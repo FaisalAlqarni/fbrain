@@ -110,7 +110,9 @@ pub fn stamp_of(id: &str) -> Option<i64> {
     }
     let num = |a: usize, z: usize| -> Option<i64> {
         let t = &s[a..z];
-        t.bytes().all(|c| c.is_ascii_digit()).then(|| t.parse().ok())?
+        t.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| t.parse().ok())?
     };
     let (y, mo, d) = (num(0, 4)?, num(4, 6)?, num(6, 8)?);
     let (h, mi, se) = (num(9, 11)?, num(11, 13)?, num(13, 15)?);
@@ -139,6 +141,15 @@ pub fn proposed_at(brain: &Brain, id: &str) -> Option<i64> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
     })
+}
+
+/// The similarity from which a match is called strong: the score above which automatic approval
+/// leaves a proposal for the owner.
+pub fn strong_score(brain: &Brain) -> f32 {
+    brain.config.auto_approve.as_ref().map_or_else(
+        || crate::config::AutoApprove::default().max_conflict_score,
+        |a| a.max_conflict_score,
+    )
 }
 
 /// A note by a path that came from a file nobody checked: the path must pass the same rules
@@ -224,7 +235,12 @@ mod tests {
     fn ids_carry_their_time() {
         assert_eq!(stamp_of("20261215T140200Z-notes"), Some(1_797_343_320));
         assert_eq!(stamp_of("19700101T000000Z-x"), Some(0));
-        for bad in ["x", "2026-12-15", "20261315T140200Z-x", "20261215T250000Z-x"] {
+        for bad in [
+            "x",
+            "2026-12-15",
+            "20261315T140200Z-x",
+            "20261215T250000Z-x",
+        ] {
             assert_eq!(stamp_of(bad), None, "{bad}");
         }
         // Not a char boundary, not a panic.
@@ -240,7 +256,10 @@ mod tests {
                 d[5..7].parse().unwrap(),
                 d[8..].parse().unwrap(),
             );
-            assert_eq!(days_from_civil(y, m, dd) * 86400, secs.div_euclid(86400) * 86400);
+            assert_eq!(
+                days_from_civil(y, m, dd) * 86400,
+                secs.div_euclid(86400) * 86400
+            );
         }
         assert_eq!(utc_date(1_797_343_320), "2026-12-15");
         assert_eq!(utc_time(1_797_343_320), "14:02");

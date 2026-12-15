@@ -97,6 +97,7 @@ pub fn lines(old: &str, new: &str) -> Vec<Line> {
     let end = (a.len() - suf, b.len() - suf);
     let block = |out: &mut Vec<Line>, i: &mut usize, j: &mut usize, to: (usize, usize)| {
         let start = out.len();
+        #[allow(clippy::needless_range_loop)] // `k` also numbers the line
         for k in *i..to.0 {
             out.push(Line {
                 kind: Kind::Del,
@@ -107,6 +108,7 @@ pub fn lines(old: &str, new: &str) -> Vec<Line> {
             });
         }
         let dels = out.len() - start;
+        #[allow(clippy::needless_range_loop)] // `k` also numbers the line
         for k in *j..to.1 {
             out.push(Line {
                 kind: Kind::Add,
@@ -195,7 +197,12 @@ pub fn words(old: &str, new: &str) -> Option<(Vec<Seg>, Vec<Seg>)> {
         .filter(|(i, _)| !a[*i].trim().is_empty())
         .map(|(i, _)| a[*i].chars().count())
         .sum();
-    let total = |t: &[&str]| t.iter().filter(|x| !x.trim().is_empty()).map(|x| x.chars().count()).sum::<usize>();
+    let total = |t: &[&str]| {
+        t.iter()
+            .filter(|x| !x.trim().is_empty())
+            .map(|x| x.chars().count())
+            .sum::<usize>()
+    };
     // Less than a third in common: the highlight would colour nearly everything.
     if kept * 3 < total(&a).max(total(&b)) {
         return None;
@@ -370,7 +377,9 @@ mod tests {
         // A small generator, so the shapes are varied without a dependency.
         let mut seed = 12345u64;
         let mut next = |n: u64| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (seed >> 33) % n
         };
         for _ in 0..200 {
@@ -388,8 +397,16 @@ mod tests {
                     .map(|x| x.text.as_str())
                     .collect::<Vec<_>>()
             };
-            assert_eq!(side(Kind::Del), old.lines().collect::<Vec<_>>(), "{old:?} {new:?}");
-            assert_eq!(side(Kind::Add), new.lines().collect::<Vec<_>>(), "{old:?} {new:?}");
+            assert_eq!(
+                side(Kind::Del),
+                old.lines().collect::<Vec<_>>(),
+                "{old:?} {new:?}"
+            );
+            assert_eq!(
+                side(Kind::Add),
+                new.lines().collect::<Vec<_>>(),
+                "{old:?} {new:?}"
+            );
             // Numbers count up on each side.
             let olds: Vec<usize> = l.iter().filter_map(|x| x.old).collect();
             let news: Vec<usize> = l.iter().filter_map(|x| x.new).collect();

@@ -188,7 +188,11 @@ pub(crate) struct ConfigChange {
 /// there. The key comes from an untrusted file: it must name an existing directory, it is stored
 /// canonical, and it may not be the root, the home folder, the brain or a folder holding the
 /// brain. A project that already maps other repos is not extended.
-pub(crate) fn map_repo_config(brain: &Brain, p: &Proposal, target: &str) -> Result<Option<ConfigChange>> {
+pub(crate) fn map_repo_config(
+    brain: &Brain,
+    p: &Proposal,
+    target: &str,
+) -> Result<Option<ConfigChange>> {
     let Some((_, value)) = p.input.extra.iter().find(|(k, _)| k == "map_repo") else {
         return Ok(None);
     };

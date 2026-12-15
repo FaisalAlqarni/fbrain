@@ -15,7 +15,10 @@ use crate::review::{self, Applied, Decision, Incomplete, Protected};
 /// A line saying what the last decision did, shown once on the page that follows it.
 pub fn notice(f: &Flash) -> String {
     let class = if f.ok { "notice" } else { "notice bad" };
-    format!("<p class=\"{class}\" role=\"status\">{}</p>\n", esc(&f.text))
+    format!(
+        "<p class=\"{class}\" role=\"status\">{}</p>\n",
+        esc(&f.text)
+    )
 }
 
 /// What the page shows besides the proposal.
@@ -223,9 +226,7 @@ fn warnings(brain: &Brain, p: &Proposal) -> Vec<String> {
     }
     if let Some(old) = &p.input.supersedes {
         if data::note(brain, old).is_none() {
-            out.push(format!(
-                "The note it would supersede cannot be read: {old}"
-            ));
+            out.push(format!("The note it would supersede cannot be read: {old}"));
         }
     }
     out
@@ -276,18 +277,17 @@ fn header(brain: &Brain, p: &Proposal, title: &str) -> String {
     } else {
         &p.input.rationale
     };
-    out.push_str(&format!(
-        "<p class=\"why\"><b>Why</b> {}</p>\n",
-        esc(why)
-    ));
+    out.push_str(&format!("<p class=\"why\"><b>Why</b> {}</p>\n", esc(why)));
     out.push_str(&similar(brain, p));
     out.push_str("</header>\n");
     out
 }
 
 fn similar(brain: &Brain, p: &Proposal) -> String {
-    let strong = crate::config::conflict_threshold(Some(brain));
-    let mut out = String::from("<section class=\"sim\" aria-labelledby=\"sim-h\">\n<h2 id=\"sim-h\">Similar notes</h2>\n");
+    let strong = data::strong_score(brain);
+    let mut out = String::from(
+        "<section class=\"sim\" aria-labelledby=\"sim-h\">\n<h2 id=\"sim-h\">Similar notes</h2>\n",
+    );
     if p.conflicts.is_empty() {
         out.push_str("<p class=\"sub\">No similar notes were found.</p>\n</section>\n");
         return out;
@@ -528,7 +528,9 @@ fn witness(id: &str, readable: bool, opts: &Opts) -> String {
             rel = esc(&c.rel)
         );
     }
-    let mut out = format!("<form class=\"decide\" method=\"post\" action=\"{action}\">\n{sig}<div class=\"acts\">\n");
+    let mut out = format!(
+        "<form class=\"decide\" method=\"post\" action=\"{action}\">\n{sig}<div class=\"acts\">\n"
+    );
     if readable {
         out.push_str("<button class=\"btn primary\" type=\"submit\" name=\"decision\" value=\"approve\" data-key=\"a\">Approve <kbd>a</kbd></button>\n");
         out.push_str(&format!("<a class=\"btn\" href=\"{action}?mode=edit#edit-h\" data-key=\"e\">Edit <kbd>e</kbd></a>\n"));
@@ -544,7 +546,13 @@ const HELP: &str = "<section class=\"help\" id=\"help\" aria-label=\"Keys\" hidd
 fn next_after(queue: &[Queued], idx: usize, wrap: bool) -> Option<String> {
     queue
         .get(idx + 1)
-        .or_else(|| if wrap { queue.first().filter(|_| idx > 0) } else { None })
+        .or_else(|| {
+            if wrap {
+                queue.first().filter(|_| idx > 0)
+            } else {
+                None
+            }
+        })
         .map(|q| q.id().to_string())
 }
 
@@ -591,7 +599,12 @@ pub fn post(state: &State, request: &mut tiny_http::Request, id: &str) -> Reply 
     let queue = match data::queue(brain) {
         Ok(q) => q,
         Err(e) => {
-            return problem(state, 500, "Error", &format!("The inbox cannot be read: {e:#}"))
+            return problem(
+                state,
+                500,
+                "Error",
+                &format!("The inbox cannot be read: {e:#}"),
+            )
         }
     };
     let Some(idx) = queue.iter().position(|q| q.id() == id) else {
@@ -617,13 +630,7 @@ pub fn post(state: &State, request: &mut tiny_http::Request, id: &str) -> Reply 
         "edit" => {
             let body = field(&form, "body").unwrap_or("").replace("\r\n", "\n");
             kept_body = Some(body.clone());
-            (
-                Decision::EditThenApprove {
-                    body,
-                    force: false,
-                },
-                "edit",
-            )
+            (Decision::EditThenApprove { body, force: false }, "edit")
         }
         "merge" => {
             let raw = field(&form, "rel_path").unwrap_or("").trim().to_string();

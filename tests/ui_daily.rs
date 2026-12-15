@@ -1,6 +1,5 @@
 //! The daily screens of `fbrain ui`: inbox, review and the auto-approved digest. Tested against
 //! the real binary over raw HTTP, on a temporary brain of made-up notes and proposals.
-#![allow(dead_code)]
 mod common;
 
 use common::{commit_all, git, Sandbox};
@@ -286,7 +285,11 @@ const P4: Prop = (
 fn the_inbox_lists_every_proposal_in_columns() {
     let ui = start("", &[P1, P2, P3, P4]);
     // A file that is not a proposal still gets a row, so it can be dealt with.
-    write(&ui.brain, "inbox/20261215T090000Z-broken.md", "no frontmatter\n");
+    write(
+        &ui.brain,
+        "inbox/20261215T090000Z-broken.md",
+        "no frontmatter\n",
+    );
     for path in ["/", "/inbox"] {
         let r = get(&ui, path);
         assert_eq!(r.status, 200, "{path}");
@@ -299,23 +302,23 @@ fn the_inbox_lists_every_proposal_in_columns() {
             (P4.0, "invalidate", P4.2, "claude-code"),
         ] {
             assert!(b.contains(&format!("href=\"/review/{id}\"")), "{id}");
-            assert!(b.contains(&format!("<span class=\"op {op}\">{op}</span>")), "{op}");
+            assert!(
+                b.contains(&format!("<span class=\"op {op}\">{op}</span>")),
+                "{op}"
+            );
             assert!(b.contains(&format!("<code>{target}</code>")), "{target}");
-            assert!(b.contains(&format!("<span class=\"c-by\">{by}</span>")), "{by}");
+            assert!(
+                b.contains(&format!("<span class=\"c-by\">{by}</span>")),
+                "{by}"
+            );
         }
         // Titles: the proposal's own heading, else the note's.
         assert!(b.contains("<b>Cache lesson</b>") && b.contains("<b>Shop notes</b>"));
         // Oldest first, by id.
-        let order: Vec<usize> = [
-            "20261215T090000Z-broken",
-            P1.0,
-            P2.0,
-            P3.0,
-            P4.0,
-        ]
-        .iter()
-        .map(|id| b.find(&format!("/review/{id}")).unwrap())
-        .collect();
+        let order: Vec<usize> = ["20261215T090000Z-broken", P1.0, P2.0, P3.0, P4.0]
+            .iter()
+            .map(|id| b.find(&format!("/review/{id}")).unwrap())
+            .collect();
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
         assert!(b.contains("<span class=\"op bad\">unreadable</span>"));
         assert!(b.contains("no proposal frontmatter"));
@@ -396,7 +399,9 @@ fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
 }
 
 fn head(ui: &Ui) -> String {
-    git_out(&ui.brain, &["rev-parse", "HEAD"]).trim().to_string()
+    git_out(&ui.brain, &["rev-parse", "HEAD"])
+        .trim()
+        .to_string()
 }
 
 fn sha7(sha: &str) -> &str {
@@ -427,13 +432,26 @@ fn the_review_page_shows_the_proposal_and_the_diff_against_the_note() {
     assert!(b.contains("Orders now ship on Tuesday."));
     assert!(b.contains("1 of 2"));
     // The diff: the note's line numbers, the changed line removed and added, the words marked.
-    assert!(b.contains("class=\"dl del\"") && b.contains("class=\"dl add\""), "{b}");
+    assert!(
+        b.contains("class=\"dl del\"") && b.contains("class=\"dl add\""),
+        "{b}"
+    );
     assert!(b.contains("<mark class=\"w\">Monday</mark>"), "{b}");
     assert!(b.contains("<mark class=\"w\">Tuesday</mark>"), "{b}");
     assert!(b.contains("<span class=\"m\">-</span>") && b.contains("<span class=\"m\">+</span>"));
-    assert!(b.contains("<span class=\"g\">4</span><span class=\"g\"></span>"), "{b}");
-    assert!(b.contains("<span class=\"g\"></span><span class=\"g\">4</span>"), "{b}");
-    assert!(b.contains("<span class=\"plus\">+1</span>") && b.contains("<span class=\"minus\">-1</span>"), "{b}");
+    assert!(
+        b.contains("<span class=\"g\">4</span><span class=\"g\"></span>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<span class=\"g\"></span><span class=\"g\">4</span>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<span class=\"plus\">+1</span>")
+            && b.contains("<span class=\"minus\">-1</span>"),
+        "{b}"
+    );
     // Every decision is a button or a link that works without a script.
     for needle in [
         "name=\"decision\" value=\"approve\"",
@@ -448,7 +466,10 @@ fn the_review_page_shows_the_proposal_and_the_diff_against_the_note() {
         assert!(b.contains(&format!("data-key=\"{key}\"")), "{key}");
     }
     // The next proposal is preloaded.
-    assert!(b.contains(&format!("<link rel=\"prefetch\" href=\"/review/{}\">", P2.0)));
+    assert!(b.contains(&format!(
+        "<link rel=\"prefetch\" href=\"/review/{}\">",
+        P2.0
+    )));
     assert!(b.contains("waiting for your signature") || b.contains("not signed"));
 }
 
@@ -481,7 +502,10 @@ fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
         "[{path: projects/shop/pinned.md, score: 0.91, protected: true}]",
     );
     let b = get(&ui, &format!("/review/{}", P1.0)).body;
-    assert!(b.contains("<code>projects/shop/pinned.md</code><span class=\"score hi\">0.91</span>"), "{b}");
+    assert!(
+        b.contains("<code>projects/shop/pinned.md</code><span class=\"score hi\">0.91</span>"),
+        "{b}"
+    );
     assert!(b.contains("tag prot"));
     let side = get(
         &ui,
@@ -489,7 +513,10 @@ fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
     )
     .body;
     assert!(side.contains("id=\"side\""), "{side}");
-    assert!(side.contains("Proposed text") && side.contains("Never ship on Sunday."), "{side}");
+    assert!(
+        side.contains("Proposed text") && side.contains("Never ship on Sunday."),
+        "{side}"
+    );
     assert!(side.contains("Orders ship on Tuesday."));
     // A path that is not a note of this brain is not shown.
     let bad = get(&ui, &format!("/review/{}?with=../../etc/passwd", P1.0)).body;
@@ -499,7 +526,9 @@ fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
 #[test]
 fn a_note_changed_after_the_proposal_is_flagged_as_stale() {
     let ui = start("", &[P1]);
-    assert!(!get(&ui, &format!("/review/{}", P1.0)).body.contains("Stale"));
+    assert!(!get(&ui, &format!("/review/{}", P1.0))
+        .body
+        .contains("Stale"));
     std::thread::sleep(Duration::from_millis(50));
     write(
         &ui.brain,
@@ -507,19 +536,52 @@ fn a_note_changed_after_the_proposal_is_flagged_as_stale() {
         "---\nstatus: active\n---\n# Shop notes\n\nChanged by hand.\n",
     );
     let b = get(&ui, &format!("/review/{}", P1.0)).body;
-    assert!(b.contains("Stale: this note changed after the proposal"), "{b}");
+    assert!(
+        b.contains("Stale: this note changed after the proposal"),
+        "{b}"
+    );
     // An add of a note that exists now, and an update of one that does not.
-    put_proposal(&ui.brain, &("20261215T150000Z-a", "add", "projects/shop/notes.md", "x", "r", "# A\n"), "[]");
-    put_proposal(&ui.brain, &("20261215T160000Z-b", "update", "projects/shop/none.md", "x", "r", "# B\n"), "[]");
-    assert!(get(&ui, "/review/20261215T150000Z-a").body.contains("exists already"));
-    assert!(get(&ui, "/review/20261215T160000Z-b").body.contains("does not exist"));
+    put_proposal(
+        &ui.brain,
+        &(
+            "20261215T150000Z-a",
+            "add",
+            "projects/shop/notes.md",
+            "x",
+            "r",
+            "# A\n",
+        ),
+        "[]",
+    );
+    put_proposal(
+        &ui.brain,
+        &(
+            "20261215T160000Z-b",
+            "update",
+            "projects/shop/none.md",
+            "x",
+            "r",
+            "# B\n",
+        ),
+        "[]",
+    );
+    assert!(get(&ui, "/review/20261215T150000Z-a")
+        .body
+        .contains("exists already"));
+    assert!(get(&ui, "/review/20261215T160000Z-b")
+        .body
+        .contains("does not exist"));
 }
 
 #[test]
 fn approving_commits_through_the_same_code_as_the_cli_and_goes_to_the_next_one() {
     let ui = start("", &[P1, P2]);
     let before = head(&ui);
-    let r = post(&ui, &format!("/review/{}", P1.0), &[("decision", "approve")]);
+    let r = post(
+        &ui,
+        &format!("/review/{}", P1.0),
+        &[("decision", "approve")],
+    );
     assert_eq!(location(&r), format!("/review/{}?done=1", P2.0));
     let after = head(&ui);
     assert_ne!(before, after);
@@ -533,7 +595,12 @@ fn approving_commits_through_the_same_code_as_the_cli_and_goes_to_the_next_one()
     let line = format!("approved {} ({})", P1.0, sha7(&after));
     let next = get(&ui, &location(&r));
     assert_eq!(next.status, 200);
-    assert!(next.body.contains(&format!("<span class=\"line\">{line}</span>")), "{}", next.body);
+    assert!(
+        next.body
+            .contains(&format!("<span class=\"line\">{line}</span>")),
+        "{}",
+        next.body
+    );
     assert!(next.body.contains("1 of 1"));
     // The same words as `fbrain review --approve`.
     let cli = Sandbox::new();
@@ -559,7 +626,11 @@ fn approving_commits_through_the_same_code_as_the_cli_and_goes_to_the_next_one()
 #[test]
 fn the_last_decision_returns_to_the_inbox_with_a_line_saying_what_happened() {
     let ui = start("", &[P2]);
-    let r = post(&ui, &format!("/review/{}", P2.0), &[("decision", "approve")]);
+    let r = post(
+        &ui,
+        &format!("/review/{}", P2.0),
+        &[("decision", "approve")],
+    );
     let to = location(&r);
     assert_eq!(to, "/?done=1");
     let page = get(&ui, &to).body;
@@ -577,7 +648,10 @@ fn reject_says_rejected_and_commits_nothing() {
     assert!(!ui.brain.join(format!("inbox/{}.md", P1.0)).exists());
     assert!(read(&ui, "projects/shop/notes.md").contains("Orders ship on Monday."));
     let page = get(&ui, &location(&r)).body;
-    assert!(page.contains(&format!("<span class=\"line\">rejected {}</span>", P1.0)), "{page}");
+    assert!(
+        page.contains(&format!("<span class=\"line\">rejected {}</span>", P1.0)),
+        "{page}"
+    );
 }
 
 #[test]
@@ -597,20 +671,29 @@ fn skip_changes_nothing_and_moves_on() {
 fn edit_then_approve_writes_the_edited_text() {
     let ui = start("", &[P1, P2]);
     let page = get(&ui, &format!("/review/{}?mode=edit", P2.0)).body;
-    assert!(page.contains("<textarea id=\"body\" name=\"body\""), "{page}");
+    assert!(
+        page.contains("<textarea id=\"body\" name=\"body\""),
+        "{page}"
+    );
     assert!(page.contains("Clear the cache after deploys."));
     let r = post(
         &ui,
         &format!("/review/{}", P2.0),
         &[
             ("decision", "edit"),
-            ("body", "# Cache lesson\r\n\r\nClear the cache before deploys.\r\n"),
+            (
+                "body",
+                "# Cache lesson\r\n\r\nClear the cache before deploys.\r\n",
+            ),
         ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
     let note = read(&ui, "projects/shop/lessons/cache.md");
     assert!(note.contains("Clear the cache before deploys."), "{note}");
-    assert!(!note.contains("after deploys") && !note.contains('\r'), "{note}");
+    assert!(
+        !note.contains("after deploys") && !note.contains('\r'),
+        "{note}"
+    );
     assert_eq!(
         git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(),
         format!("fbrain: add projects/shop/lessons/cache.md ({})", P2.0)
@@ -621,14 +704,23 @@ fn edit_then_approve_writes_the_edited_text() {
 fn merge_into_picks_a_note_by_search_and_merges_there() {
     let ui = start("", &[P2]);
     // Without a note picked, nothing happens.
-    assert_eq!(post(&ui, &format!("/review/{}", P2.0), &[("decision", "merge")]).status, 400);
+    assert_eq!(
+        post(&ui, &format!("/review/{}", P2.0), &[("decision", "merge")]).status,
+        400
+    );
     let page = get(&ui, &format!("/review/{}?mode=merge&q=tea", P2.0)).body;
-    assert!(page.contains("name=\"rel_path\" value=\"projects/shop/notes.md\""), "{page}");
+    assert!(
+        page.contains("name=\"rel_path\" value=\"projects/shop/notes.md\""),
+        "{page}"
+    );
     assert!(page.contains("Merge into this note"));
     let r = post(
         &ui,
         &format!("/review/{}", P2.0),
-        &[("decision", "merge"), ("rel_path", "projects/shop/notes.md")],
+        &[
+            ("decision", "merge"),
+            ("rel_path", "projects/shop/notes.md"),
+        ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
     let note = read(&ui, "projects/shop/notes.md");
@@ -638,7 +730,11 @@ fn merge_into_picks_a_note_by_search_and_merges_there() {
     let sha = head(&ui);
     let page = get(&ui, &location(&r)).body;
     assert!(
-        page.contains(&format!("merged {} into projects/shop/notes.md ({})", P2.0, sha7(&sha))),
+        page.contains(&format!(
+            "merged {} into projects/shop/notes.md ({})",
+            P2.0,
+            sha7(&sha)
+        )),
         "{page}"
     );
 }
@@ -662,23 +758,54 @@ fn a_protected_note_needs_its_name_typed_before_it_changes() {
     // Approve alone does not go through: the page asks for the path.
     let r = post(&ui, &path, &[("decision", "approve")]);
     assert_eq!(r.status, 200);
-    assert!(r.body.contains("protected note <code>projects/shop/pinned.md</code>"), "{}", r.body);
+    assert!(
+        r.body
+            .contains("protected note <code>projects/shop/pinned.md</code>"),
+        "{}",
+        r.body
+    );
     assert!(r.body.contains("name=\"confirm\"") && r.body.contains("Approve anyway"));
     assert_eq!(head(&ui), before);
     assert!(read(&ui, "projects/shop/pinned.md").contains("Never ship on Sunday."));
     // A wrong name is refused and says so.
-    let r = post(&ui, &path, &[("decision", "approve"), ("confirm", "projects/shop/other.md")]);
+    let r = post(
+        &ui,
+        &path,
+        &[
+            ("decision", "approve"),
+            ("confirm", "projects/shop/other.md"),
+        ],
+    );
     assert_eq!(r.status, 200);
-    assert!(r.body.contains("not the path of the protected note"), "{}", r.body);
+    assert!(
+        r.body.contains("not the path of the protected note"),
+        "{}",
+        r.body
+    );
     assert_eq!(head(&ui), before);
     // Edit and merge carry their text through the question.
-    let r = post(&ui, &path, &[("decision", "edit"), ("body", "# Pinned rules\n\nEdited.\n")]);
-    assert!(r.body.contains("<textarea name=\"body\" hidden>") && r.body.contains("Edited."), "{}", r.body);
+    let r = post(
+        &ui,
+        &path,
+        &[
+            ("decision", "edit"),
+            ("body", "# Pinned rules\n\nEdited.\n"),
+        ],
+    );
+    assert!(
+        r.body.contains("<textarea name=\"body\" hidden>") && r.body.contains("Edited."),
+        "{}",
+        r.body
+    );
     // The right name goes through.
     let r = post(
         &ui,
         &path,
-        &[("decision", "edit"), ("body", "# Pinned rules\n\nEdited.\n"), ("confirm", "projects/shop/pinned.md")],
+        &[
+            ("decision", "edit"),
+            ("body", "# Pinned rules\n\nEdited.\n"),
+            ("confirm", "projects/shop/pinned.md"),
+        ],
     );
     assert_eq!(r.status, 303, "{}", r.body);
     assert!(read(&ui, "projects/shop/pinned.md").contains("Edited."));
@@ -688,14 +815,29 @@ fn a_protected_note_needs_its_name_typed_before_it_changes() {
 #[test]
 fn an_unreadable_file_can_be_rejected_and_nothing_else() {
     let ui = start("", &[P1]);
-    write(&ui.brain, "inbox/20261215T090000Z-broken.md", "no frontmatter\n");
+    write(
+        &ui.brain,
+        "inbox/20261215T090000Z-broken.md",
+        "no frontmatter\n",
+    );
     let page = get(&ui, "/review/20261215T090000Z-broken").body;
-    assert!(page.contains("fbrain cannot read this file as a proposal"), "{page}");
+    assert!(
+        page.contains("fbrain cannot read this file as a proposal"),
+        "{page}"
+    );
     assert!(page.contains("value=\"reject\"") && !page.contains("value=\"approve\""));
-    let r = post(&ui, "/review/20261215T090000Z-broken", &[("decision", "approve")]);
+    let r = post(
+        &ui,
+        "/review/20261215T090000Z-broken",
+        &[("decision", "approve")],
+    );
     assert!(r.status >= 400);
     assert!(ui.brain.join("inbox/20261215T090000Z-broken.md").exists());
-    let r = post(&ui, "/review/20261215T090000Z-broken", &[("decision", "reject")]);
+    let r = post(
+        &ui,
+        "/review/20261215T090000Z-broken",
+        &[("decision", "reject")],
+    );
     assert_eq!(r.status, 303);
     assert!(!ui.brain.join("inbox/20261215T090000Z-broken.md").exists());
 }
@@ -704,16 +846,33 @@ fn an_unreadable_file_can_be_rejected_and_nothing_else() {
 fn a_decision_that_fails_shows_why_and_keeps_the_proposal() {
     let ui = start("", &[]);
     // An add of a note that exists already is refused by the review code.
-    let p: Prop = ("20261215T100000Z-dup", "add", "projects/shop/notes.md", "x", "r", "# New\n");
+    let p: Prop = (
+        "20261215T100000Z-dup",
+        "add",
+        "projects/shop/notes.md",
+        "x",
+        "r",
+        "# New\n",
+    );
     put_proposal(&ui.brain, &p, "[]");
     let r = post(&ui, &format!("/review/{}", p.0), &[("decision", "approve")]);
     assert_eq!(r.status, 422, "{}", r.body);
-    assert!(r.body.contains("Not done: ") && r.body.contains("target exists"), "{}", r.body);
+    assert!(
+        r.body.contains("Not done: ") && r.body.contains("target exists"),
+        "{}",
+        r.body
+    );
     assert!(ui.brain.join(format!("inbox/{}.md", p.0)).exists());
     // A proposal that is not in the inbox is not found.
-    assert_eq!(post(&ui, "/review/nothing", &[("decision", "reject")]).status, 404);
+    assert_eq!(
+        post(&ui, "/review/nothing", &[("decision", "reject")]).status,
+        404
+    );
     assert_eq!(get(&ui, "/review/nothing").status, 404);
-    assert_eq!(post(&ui, &format!("/review/{}", p.0), &[("decision", "bogus")]).status, 400);
+    assert_eq!(
+        post(&ui, &format!("/review/{}", p.0), &[("decision", "bogus")]).status,
+        400
+    );
 }
 
 #[test]
@@ -725,7 +884,10 @@ fn a_write_to_a_review_route_needs_our_own_origin() {
         None,
         Some(("Origin", "http://evil.example".to_string())),
         Some(("Origin", "null".to_string())),
-        Some(("Origin", format!("http://127.0.0.1:{}", ui.port.wrapping_add(1)))),
+        Some((
+            "Origin",
+            format!("http://127.0.0.1:{}", ui.port.wrapping_add(1)),
+        )),
     ] {
         for decision in ["approve", "reject", "skip", "edit", "merge"] {
             let r = post_from(
@@ -749,7 +911,11 @@ fn a_write_to_a_review_route_needs_our_own_origin() {
         &ui,
         "POST",
         &path,
-        &[host(&ui), origin(&ui), ("Content-Type", "text/plain".into())],
+        &[
+            host(&ui),
+            origin(&ui),
+            ("Content-Type", "text/plain".into()),
+        ],
         b"decision=reject",
     );
     assert_eq!(r.status, 415);
@@ -807,7 +973,11 @@ fn hostile_text_is_shown_as_text_on_every_review_page() {
     let b = get(&ui, &format!("/review/{id}")).body;
     assert!(b.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{b}");
     // Errors and the protected question carry the same care.
-    let r = post(&ui, &format!("/review/{id}"), &[("decision", "merge"), ("rel_path", hostile)]);
+    let r = post(
+        &ui,
+        &format!("/review/{id}"),
+        &[("decision", "merge"), ("rel_path", hostile)],
+    );
     assert_inert(&r.body, "failed merge");
     // An edit that is refused (the note exists) gives the owner's text back, escaped.
     let dup: Prop = (
@@ -819,10 +989,18 @@ fn hostile_text_is_shown_as_text_on_every_review_page() {
         "# New\n",
     );
     put_proposal(&ui.brain, &dup, "[]");
-    let r = post(&ui, &format!("/review/{}", dup.0), &[("decision", "edit"), ("body", hostile)]);
+    let r = post(
+        &ui,
+        &format!("/review/{}", dup.0),
+        &[("decision", "edit"), ("body", hostile)],
+    );
     assert_eq!(r.status, 422, "{}", r.body);
     assert_inert(&r.body, "failed edit");
-    assert!(r.body.contains("&lt;/textarea&gt;&lt;script&gt;"), "{}", r.body);
+    assert!(
+        r.body.contains("&lt;/textarea&gt;&lt;script&gt;"),
+        "{}",
+        r.body
+    );
 }
 
 #[test]
@@ -866,8 +1044,16 @@ fn auto_ui(config: &str) -> Auto {
     let guard = MODEL.lock().unwrap_or_else(|e| e.into_inner());
     let sb = Sandbox::new();
     let b = sb.fixture_brain("semantic");
-    fs::write(b.join(".fbrain.toml"), format!("name = \"semantic\"\n{config}")).unwrap();
-    write(&b, "projects/shop/work-log/2026-12.md", "# Work log\n\n- Monday: the build was fixed.\n");
+    fs::write(
+        b.join(".fbrain.toml"),
+        format!("name = \"semantic\"\n{config}"),
+    )
+    .unwrap();
+    write(
+        &b,
+        "projects/shop/work-log/2026-12.md",
+        "# Work log\n\n- Monday: the build was fixed.\n",
+    );
     sb.cmd()
         .env(
             "FBRAIN_TEST_MODEL_DIR",
@@ -933,7 +1119,10 @@ fn the_digest_lists_carbon_copies_by_day_with_why_they_qualified() {
     let new = a.propose("projects/shop/work-log/today.md", "codex", CATS, None);
     let ui = &a.ui;
     let sha = |id: &str| {
-        let out = git_out(&ui.brain, &["log", "--format=%H", &format!("--grep=({id})$")]);
+        let out = git_out(
+            &ui.brain,
+            &["log", "--format=%H", &format!("--grep=({id})$")],
+        );
         out.lines().next().unwrap().to_string()
     };
     let r = get(ui, "/auto");
@@ -944,17 +1133,29 @@ fn the_digest_lists_carbon_copies_by_day_with_why_they_qualified() {
         (&new, "projects/shop/work-log/today.md", "codex"),
         (&old, "projects/shop/work-log/old.md", "claude-code"),
     ] {
-        assert!(b.contains(&format!("<code>{target}</code>")), "{target}\n{b}");
+        assert!(
+            b.contains(&format!("<code>{target}</code>")),
+            "{target}\n{b}"
+        );
         assert!(b.contains(&format!("from <b>{by}</b>")), "{by}");
-        assert!(b.contains(&format!("<code>{}</code>", sha7(&sha(id)))), "{id}");
+        assert!(
+            b.contains(&format!("<code>{}</code>", sha7(&sha(id)))),
+            "{id}"
+        );
         assert!(b.contains(&format!("name=\"id\" value=\"{id}\"")), "{id}");
     }
     for rule in RULES {
-        assert!(b.contains(&format!("<span class=\"rule\">{rule}</span>")), "{rule}");
+        assert!(
+            b.contains(&format!("<span class=\"rule\">{rule}</span>")),
+            "{rule}"
+        );
     }
     assert!(b.contains("no model check") && b.contains("carbon copy"));
     assert!(b.contains("<span class=\"op add\">add</span>"));
-    assert!(b.contains("7 days left") && b.contains("5 days left"), "{b}");
+    assert!(
+        b.contains("7 days left") && b.contains("5 days left"),
+        "{b}"
+    );
     // Two days, newest first, each with its own heading.
     assert_eq!(b.matches("<section class=\"day\"").count(), 2, "{b}");
     assert!(b.find("today.md").unwrap() < b.find("old.md").unwrap());
@@ -970,16 +1171,23 @@ fn viewing_the_digest_is_a_look_and_the_inbox_line_follows_it() {
     a.propose("projects/shop/work-log/b.md", "codex", MARATHON, None);
     let ui = &a.ui;
     let inbox = get(ui, "/").body;
-    assert!(inbox.contains("<a href=\"/auto\">2 auto-approved since you last looked</a>"), "{inbox}");
+    assert!(
+        inbox.contains("<a href=\"/auto\">2 auto-approved since you last looked</a>"),
+        "{inbox}"
+    );
     // The inbox does not count as a look; the digest does.
-    assert!(get(ui, "/").body.contains("2 auto-approved since you last looked"));
+    assert!(get(ui, "/")
+        .body
+        .contains("2 auto-approved since you last looked"));
     let first = get(ui, "/auto").body;
     assert_eq!(first.matches("tag new").count(), 2);
     assert!(first.contains("2 new since you last looked"));
     let second = get(ui, "/auto").body;
     assert_eq!(second.matches("tag new").count(), 0, "{second}");
     assert!(second.contains("0 new since you last looked"));
-    assert!(get(ui, "/").body.contains("<a href=\"/auto\">2 auto-approved, none new</a>"));
+    assert!(get(ui, "/")
+        .body
+        .contains("<a href=\"/auto\">2 auto-approved, none new</a>"));
     // The rail counts what can still be undone.
     assert!(second.contains("<span class=\"n\">2</span>"), "{second}");
 }
@@ -1005,21 +1213,38 @@ fn undo_reverts_the_change_with_the_cli_s_code_and_shows_a_refusal_as_a_message(
     assert_eq!(to, "/auto?done=1");
     let after = head(ui);
     assert_ne!(after, auto_commit);
-    assert_eq!(git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(), format!("undo {id}"));
+    assert_eq!(
+        git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(),
+        format!("undo {id}")
+    );
     assert!(!ui.brain.join("projects/shop/work-log/a.md").exists());
     assert!(ui.brain.join(format!("inbox/{id}.md")).exists());
     let page = get(ui, &to).body;
-    assert!(page.contains(&format!("undone {id} ({})", sha7(&after))), "{page}");
-    assert!(page.contains("class=\"notice\"") && page.contains("Nothing to look at"), "{page}");
+    assert!(
+        page.contains(&format!("undone {id} ({})", sha7(&after))),
+        "{page}"
+    );
+    assert!(
+        page.contains("class=\"notice\"") && page.contains("Nothing to look at"),
+        "{page}"
+    );
     // It is a pending proposal again.
-    assert!(get(ui, "/").body.contains(&format!("href=\"/review/{id}\"")));
+    assert!(get(ui, "/")
+        .body
+        .contains(&format!("href=\"/review/{id}\"")));
     // Undoing twice, and undoing what was never auto-approved, say why.
     let r = post(ui, "/auto/undo", &[("id", &id)]);
     let page = get(ui, &location(&r)).body;
-    assert!(page.contains("class=\"notice bad\"") && page.contains("already undone"), "{page}");
+    assert!(
+        page.contains("class=\"notice bad\"") && page.contains("already undone"),
+        "{page}"
+    );
     let r = post(ui, "/auto/undo", &[("id", "nothing-here")]);
     let page = get(ui, &location(&r)).body;
-    assert!(page.contains("Not undone: no auto-approved change for proposal nothing-here"), "{page}");
+    assert!(
+        page.contains("Not undone: no auto-approved change for proposal nothing-here"),
+        "{page}"
+    );
     assert_eq!(head(ui), after);
 }
 
@@ -1049,7 +1274,11 @@ fn hostile_text_on_the_digest_is_shown_as_text() {
     assert!(b.contains("&lt;img-src=x&gt;"), "{b}");
     assert!(b.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{b}");
     assert_inert(&b, "/auto");
-    let r = post(&a.ui, "/auto/undo", &[("id", "<script>alert(1)</script><b>boom</b>")]);
+    let r = post(
+        &a.ui,
+        "/auto/undo",
+        &[("id", "<script>alert(1)</script><b>boom</b>")],
+    );
     let page = get(&a.ui, &location(&r)).body;
     assert_inert(&page, "/auto after a refusal");
 }
