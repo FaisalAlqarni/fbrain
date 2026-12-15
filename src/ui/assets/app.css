@@ -1,1 +1,182 @@
-body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;margin:2rem}
+/* fbrain ui. Witness book in GitHub's code review colours (Primer), light and dark.
+   Tokens are the mock's .witness.gh and .witness.gh.dark. Light is the default;
+   prefers-color-scheme switches to dark unless the saved preference says light
+   (class theme-light on <html>); class theme-dark forces dark.
+   One addition for AA: --need-ink, the text on the blue count badge (white on the
+   dark theme's blue is only 3.2:1). */
+
+:root {
+  --bg: #FFFFFF; --panel: #F6F8FA; --panel-ink: #1F2328; --panel-line: #D1D9E0;
+  --nav-on: #E8ECF0; --count-bg: #D1D9E0; --count-ink: #1F2328; --list-bg: #FFFFFF;
+  --ink: #1F2328; --muted: #59636E; --line: #D1D9E0; --hover: #F6F8FA; --sel: #DDF4FF;
+  --chip: #F6F8FA; --accent: #1F883D; --accent-ink: #FFFFFF; --need: #0969DA;
+  --need-ink: #FFFFFF; --ok: #1A7F37; --warn: #9A6700; --crit: #CF222E;
+  --add-bg: #DAFBE1; --add-ink: #1F2328; --del-bg: #FFEBE9; --del-ink: #1F2328;
+  --op-add: #1A7F37; --op-update: #0969DA; --op-inv: #CF222E; --decide-bg: #F6F8FA;
+  --btn-bg: #F6F8FA; --carbon: #8250DF; --carbon-bg: #FBEFFF;
+  --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --radius: 6px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) {
+    --bg: #0D1117; --panel: #010409; --panel-ink: #F0F6FC; --panel-line: #3D444D;
+    --nav-on: #151B23; --count-bg: #2F3742; --count-ink: #F0F6FC; --list-bg: #0D1117;
+    --ink: #F0F6FC; --muted: #9198A1; --line: #3D444D; --hover: #151B23; --sel: #121D2F;
+    --chip: #151B23; --accent: #238636; --accent-ink: #FFFFFF; --need: #4493F8;
+    --need-ink: #0D1117; --ok: #3FB950; --warn: #D29922; --crit: #F85149;
+    --add-bg: #12261E; --add-ink: #F0F6FC; --del-bg: #25171C; --del-ink: #F0F6FC;
+    --op-add: #3FB950; --op-update: #4493F8; --op-inv: #F85149; --decide-bg: #010409;
+    --btn-bg: #212830; --carbon: #AB7DF8; --carbon-bg: #1E1530;
+    color-scheme: dark;
+  }
+}
+
+:root.theme-dark {
+  --bg: #0D1117; --panel: #010409; --panel-ink: #F0F6FC; --panel-line: #3D444D;
+  --nav-on: #151B23; --count-bg: #2F3742; --count-ink: #F0F6FC; --list-bg: #0D1117;
+  --ink: #F0F6FC; --muted: #9198A1; --line: #3D444D; --hover: #151B23; --sel: #121D2F;
+  --chip: #151B23; --accent: #238636; --accent-ink: #FFFFFF; --need: #4493F8;
+  --need-ink: #0D1117; --ok: #3FB950; --warn: #D29922; --crit: #F85149;
+  --add-bg: #12261E; --add-ink: #F0F6FC; --del-bg: #25171C; --del-ink: #F0F6FC;
+  --op-add: #3FB950; --op-update: #4493F8; --op-inv: #F85149; --decide-bg: #010409;
+  --btn-bg: #212830; --carbon: #AB7DF8; --carbon-bg: #1E1530;
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--ui);
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+code, kbd, pre { font-family: var(--mono); }
+
+a { color: var(--need); }
+
+/* Keyboard: a visible ring on everything that takes focus. */
+a:focus-visible, button:focus-visible, input:focus-visible, main:focus-visible {
+  outline: 2px solid var(--need);
+  outline-offset: 2px;
+}
+main:focus-visible { outline-offset: -2px; }
+
+.sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+.skip {
+  position: absolute; left: 8px; top: -64px; z-index: 10;
+  padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--bg); color: var(--ink); font-weight: 600;
+}
+.skip:focus { top: 8px; }
+
+/* Layout: left rail and the working area. */
+.app {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.app * { min-width: 0; }
+
+.rail {
+  background: var(--panel); color: var(--panel-ink);
+  border-right: 1px solid var(--line);
+  padding: 18px 12px;
+  display: flex; flex-direction: column; gap: 2px;
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+}
+.rail nav { display: flex; flex-direction: column; gap: 2px; }
+
+.brand {
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 10px 14px; font-size: 15px; font-weight: 700; letter-spacing: -0.01em;
+}
+.logo { width: 18px; height: 18px; flex: none; }
+
+.nav {
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: var(--radius);
+  color: var(--panel-ink); text-decoration: none; font-size: 13.5px;
+}
+.nav:hover { background: var(--hover); }
+.nav.on { background: var(--nav-on); font-weight: 600; }
+.nav .n {
+  font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600;
+  padding: 0 7px; border-radius: 999px;
+  background: var(--count-bg); color: var(--count-ink);
+}
+.nav .n.need { background: var(--need); color: var(--need-ink); }
+
+.sep { display: block; height: 1px; background: var(--panel-line); margin: 10px 6px; }
+
+.foot {
+  margin: auto 0 0; padding: 0 10px;
+  font-family: var(--mono); font-size: 11.5px; color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.content { display: flex; flex-direction: column; min-height: 100vh; }
+
+main { padding: 24px 32px 48px; max-width: 960px; }
+main h1 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
+main h2 { margin: 24px 0 4px; font-size: 15px; }
+.sub { margin: 0 0 12px; color: var(--muted); }
+.soon { margin: 16px 0; color: var(--muted); }
+main.plain { margin: 12vh auto 0; }
+
+.banner {
+  padding: 10px 32px;
+  background: var(--chip); color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  border-left: 4px solid var(--warn);
+  font-weight: 600;
+}
+
+/* Settings */
+.choice { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 16px; padding: 0; border: 0; }
+.choice label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.choice input { accent-color: var(--need); width: 16px; height: 16px; margin: 0; }
+
+.btn {
+  font: inherit; font-size: 13.5px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--btn-bg); color: var(--ink);
+  cursor: pointer;
+}
+.btn:hover { border-color: var(--ink); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn.primary:hover { filter: brightness(1.1); }
+
+/* Below 980px the rail becomes a top bar. */
+@media (max-width: 980px) {
+  .app { grid-template-columns: 1fr; min-height: 0; }
+  .rail {
+    position: static; height: auto; overflow: visible;
+    flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+    border-right: 0; border-bottom: 1px solid var(--line); padding: 10px;
+  }
+  .brand { padding: 6px 10px; }
+  .rail nav { flex-direction: row; flex-wrap: wrap; }
+  .sep { display: none; }
+  .foot { margin: 0 0 0 auto; padding: 0 10px; }
+  .content { min-height: 0; }
+  main { padding: 20px 16px 40px; }
+  .banner { padding: 10px 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important; transition: none !important; scroll-behavior: auto !important;
+  }
+}

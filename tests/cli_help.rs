@@ -2,7 +2,7 @@
 mod common;
 use common::Sandbox;
 
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 18] = [
     "init",
     "brains",
     "get",
@@ -20,6 +20,7 @@ const COMMANDS: [&str; 17] = [
     "mcp",
     "onboard",
     "interview",
+    "ui",
 ];
 
 fn out(args: &[&str]) -> String {

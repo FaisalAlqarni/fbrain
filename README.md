@@ -196,6 +196,27 @@ Search needs the embedding model in memory. The first command that needs it star
 
 Expect about 500 to 650 MB of memory while it runs with a few clients. The one-time full re-embed after a model or index format change embeds one text at a time and peaked at 630 MB on a 55-note and a 275-note brain (it peaked at 900 to 1,080 MB with the earlier batch of four). It takes a few minutes on a large brain; a `search` that waits longer than 120 s falls back to keywords for that call. `fbrain doctor` shows its pid, version, model and memory. `get`, `lint`, `brief`, `init` and `install` never start it. A client with a newer version makes the old process exit and start a new one (an upgrade). An older client, for example a long-lived `fbrain mcp` from before an upgrade, is refused with an error that says to restart that session, and the process keeps running. One process serves one model per user: a brain that uses another model gets an error naming both models, and the process keeps running. CPU only; no GPU is used.
 
+## Web page
+
+```sh
+fbrain ui                # prints a link and opens it in your browser
+fbrain ui --no-open      # only print the link
+fbrain ui --port 8123    # a fixed port; the default is any free one
+```
+
+`fbrain ui` serves a page for your brain on your own machine. The first step is the frame: the rail (Inbox, Auto-approved, Notes, Search, Health, Stats, Settings) with live counts, and a light, dark or system theme in Settings. The screens themselves arrive in later releases. Stop it with Ctrl-C.
+
+How it is kept private, in plain words:
+
+- It listens on `127.0.0.1` only, never on a network address. Other computers cannot reach it.
+- It prints a link with a one-time secret, `http://127.0.0.1:<port>/login?t=...`. Open that link in your browser; the page trades the secret for a cookie and moves on to `/`. The link works once, and the secret lives only in memory and in your terminal. Start `fbrain ui` again for a new link. Nothing else on the page works without the cookie.
+- It answers only to its own address (`127.0.0.1:<port>` or `localhost:<port>`), so a web page on another site cannot reach it through your browser (DNS rebinding). Every change is a POST that must carry the page's own token and come from the page's own origin; there is no cross-origin access at all. Pages load nothing from elsewhere: no scripts, styles or fonts from a network, and no inline scripts.
+- It is read-only unless you started it. The same check as `fbrain review` decides: a person at a terminal, no agent marker in the environment. Started any other way (by an agent, a script, or without a terminal) the page shows a banner, has no way to change anything, and shows no private notes.
+- Where it stops: the page defends against other websites and other people. A program running as you on the same machine could read the process's memory or your terminal, and so could drive your browser. That is the same strength as the terminal check on `fbrain review`.
+
+The theme is kept in fbrain's cache folder, not in the brain.
+
+
 ## Agents
 
 ```sh

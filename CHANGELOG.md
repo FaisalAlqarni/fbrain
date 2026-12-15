@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New `fbrain ui`: a local web page on 127.0.0.1 (one-time login link printed in your terminal, session cookie, Host, Origin and CSRF checks, read-only when not started by you). This release has the frame, the rail with live counts and the theme setting; the screens follow.
 - Onboarding and review run from your agent: the MCP tools `onboard`, `onboard_summary` and `onboard_page`, and the prompts `/mcp__fbrain__onboard` and `/mcp__fbrain__review` in Claude Code. Sources are repo docs, git history, GitHub pull requests and issues (through `gh`), and your typed Claude Code and Codex session messages, redacted for known key formats and listed before use.
 - New `[llm]` table in the user config (`provider` `openai` or `anthropic`, `base_url`, `model`, `api_key_env` or `api_key`, `chunk_tokens`). With it, `fbrain onboard` and `fbrain interview` run the same flow in the terminal. A remote endpoint shows a consent list first.
 - The interactive question form is gone. Without `[llm]` and without `--answers`, `fbrain onboard` and `fbrain interview` say how to start and exit 1. `--answers` and `--print-questions` work as before, except the README is no longer used to prefill "What it is".

@@ -6,6 +6,7 @@
 //! hidden `--yes-i-am-faisal`) says so; otherwise it is read-only and has no write route at all.
 //! A browser gets in with the one-time link printed in the terminal; see `security`.
 
+mod data;
 mod html;
 mod prefs;
 mod security;
@@ -76,11 +77,26 @@ pub struct State {
     /// The owner's session: writes are possible. False: read-only, no private notes.
     pub owner: bool,
     auth: security::Auth,
-    /// Where the UI keeps its own preferences (not the brain).
-    prefs_dir: PathBuf,
+    /// fbrain's cache folder: the UI keeps its preferences here (never in the brain) and reads
+    /// the index age from it.
+    cache_dir: PathBuf,
 }
 
 impl State {
+    /// What a page needs, read fresh for each request.
+    fn ctx(&self, session: &Session) -> views::Ctx {
+        let surface = self.surface();
+        views::Ctx {
+            csrf: session.csrf.clone(),
+            theme: prefs::load(&self.cache_dir),
+            owner: self.owner,
+            brain: self.brain.config.name.clone(),
+            inbox: data::inbox_count(&self.brain, surface),
+            auto: data::auto_count(&self.brain, surface),
+            index: data::index_status(&self.brain, &self.cache_dir),
+        }
+    }
+
     /// What this session may see of the brain: private notes only in an owner session.
     pub fn surface(&self) -> Surface {
         if self.owner {
@@ -116,12 +132,13 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
         bail!("refusing to serve on {addr}: only 127.0.0.1 is allowed");
     }
     let (auth, token) = security::Auth::new()?;
+    let cache_dir = crate::config::cache_dir()?;
     let state = Arc::new(State {
         brain,
         port: addr.port(),
         owner: opts.owner,
         auth,
-        prefs_dir: crate::config::cache_dir()?,
+        cache_dir,
     });
     let url = format!("http://127.0.0.1:{}/login?t={token}", state.port);
     if state.owner {
@@ -219,13 +236,7 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
         };
     }
     match Screen::from_path(path) {
-        Some(screen) if reading => {
-            let theme = prefs::load(&state.prefs_dir);
-            Reply::html(
-                200,
-                views::screen(screen, &session.csrf, theme, state.owner),
-            )
-        }
+        Some(screen) if reading => Reply::html(200, views::screen(screen, &state.ctx(&session))),
         Some(_) => method_not_allowed("GET, HEAD"),
         None => Reply::refuse(404, "Not found", "There is nothing at this address."),
     }
@@ -320,7 +331,7 @@ fn post_theme(state: &State, request: &mut tiny_http::Request, session: &Session
     let Some(theme) = theme.as_deref().and_then(Theme::parse) else {
         return Reply::refuse(400, "Refused", "Unknown theme.");
     };
-    match prefs::save(&state.prefs_dir, theme) {
+    match prefs::save(&state.cache_dir, theme) {
         Ok(()) => Reply::redirect("/settings"),
         Err(_) => Reply::refuse(500, "Error", "Could not save the preference."),
     }

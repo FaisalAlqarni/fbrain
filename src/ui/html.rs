@@ -1,6 +1,8 @@
 //! Server-rendered HTML: one strict escaping helper and the page frame. Every dynamic value
 //! goes through `esc`; nothing else may put text into a page.
 
+use super::prefs::Theme;
+
 /// Escapes text for an HTML text node or a quoted attribute value: `& < > " '`. Control
 /// characters are made visible first (as everywhere else in fbrain), so a note field cannot
 /// smuggle in anything the escaping does not cover.
@@ -19,10 +21,16 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// A whole page. `title` and `body` are trusted markup built with `esc`.
-pub fn page(title: &str, body: &str) -> String {
+/// A whole page. `title` is plain text; `body` is trusted markup built with `esc`. A chosen
+/// theme becomes a class on `<html>`; with none, the CSS follows the system setting.
+pub fn page(title: &str, theme: Theme, body: &str) -> String {
+    let class = match theme {
+        Theme::System => String::new(),
+        t => format!(" class=\"theme-{}\"", t.as_str()),
+    };
+    let title = esc(title);
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+        "<!doctype html>\n<html lang=\"en\"{class}>\n<head>\n<meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
 <title>{title} - fbrain</title>\n\
 <link rel=\"icon\" href=\"/assets/icon.svg\" type=\"image/svg+xml\">\n\
@@ -53,5 +61,92 @@ mod tests {
     fn escaped_text_cannot_close_an_attribute() {
         let v = esc("\" onmouseover=\"alert(1)");
         assert!(!v.contains('"'));
+    }
+
+    #[test]
+    fn page_titles_are_escaped_and_themes_become_a_class() {
+        let p = page("<b>", Theme::Dark, "");
+        assert!(p.contains("<title>&lt;b&gt; - fbrain</title>"));
+        assert!(p.contains("<html lang=\"en\" class=\"theme-dark\">"));
+        assert!(page("x", Theme::System, "").contains("<html lang=\"en\">"));
+    }
+
+    // The tokens of the CSS, parsed, so the colours can be checked without a browser.
+    const CSS: &str = include_str!("assets/app.css");
+
+    fn block<'a>(start: &str) -> &'a str {
+        let from = CSS.find(start).unwrap_or_else(|| panic!("no {start}")) + start.len();
+        let len = CSS[from..].find('}').unwrap();
+        &CSS[from..from + len]
+    }
+
+    fn tokens(block: &str) -> std::collections::HashMap<String, [f64; 3]> {
+        block
+            .split(';')
+            .filter_map(|d| {
+                let (k, v) = d.split_once(':')?;
+                let hex = v.trim().strip_prefix('#')?;
+                if hex.len() != 6 {
+                    return None;
+                }
+                let c = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok().map(f64::from);
+                Some((k.trim().to_string(), [c(0)?, c(2)?, c(4)?]))
+            })
+            .collect()
+    }
+
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let lum = |c: [f64; 3]| {
+            let f = |v: f64| {
+                let v = v / 255.0;
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+        };
+        let (x, y) = (lum(a) + 0.05, lum(b) + 0.05);
+        x.max(y) / x.min(y)
+    }
+
+    #[test]
+    fn dark_tokens_are_the_same_whether_chosen_or_from_the_system() {
+        let by_system = tokens(block(":root:not(.theme-light) {"));
+        let chosen = tokens(block(":root.theme-dark {"));
+        assert!(by_system.len() > 25);
+        assert_eq!(by_system, chosen);
+    }
+
+    #[test]
+    fn text_is_readable_in_both_themes() {
+        let pairs = [
+            ("--ink", "--bg"),
+            ("--muted", "--bg"),
+            ("--muted", "--panel"),
+            ("--muted", "--hover"),
+            ("--need", "--bg"),
+            ("--need", "--panel"),
+            ("--panel-ink", "--panel"),
+            ("--panel-ink", "--nav-on"),
+            ("--panel-ink", "--hover"),
+            ("--count-ink", "--count-bg"),
+            ("--need-ink", "--need"),
+            ("--accent-ink", "--accent"),
+            ("--ink", "--chip"),
+            ("--ink", "--btn-bg"),
+            ("--warn", "--bg"),
+            ("--crit", "--bg"),
+        ];
+        for (name, t) in [
+            ("light", tokens(block(":root {"))),
+            ("dark", tokens(block(":root.theme-dark {"))),
+        ] {
+            for (fg, bg) in pairs {
+                let ratio = contrast(t[fg], t[bg]);
+                assert!(ratio >= 4.5, "{name}: {fg} on {bg} is {ratio:.2}:1");
+            }
+        }
     }
 }

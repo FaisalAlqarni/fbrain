@@ -56,6 +56,24 @@ fn brain(sb: &Sandbox) -> PathBuf {
         "---\nop: update\ntarget: notes/salary.md\nproposed_by: agent\nsource: test\nrationale: tidy\nconflicts: []\nconflicts_protected: false\n---\nZebrafish payroll update.\n",
     )
     .unwrap();
+    // And one the non-owner may know about.
+    fs::write(
+        b.join("inbox/p-2.md"),
+        "---
+op: add
+target: notes/new.md
+proposed_by: agent
+source: test
+rationale: new
+conflicts: []
+conflicts_protected: false
+---
+# New note
+
+Body.
+",
+    )
+    .unwrap();
     b
 }
 
@@ -681,4 +699,71 @@ fn an_ordinary_http_client_can_log_in_and_read() {
         Err(ureq::Error::Status(401, _)) => {}
         other => panic!("{:?}", other.map(|r| r.status())),
     }
+}
+
+#[test]
+fn the_shell_has_the_rail_with_real_counts() {
+    let owner = start(true);
+    let cookie = login(&owner);
+    let page = get(&owner, "/", Some(&cookie)).body;
+    for label in [
+        "Inbox",
+        "Auto-approved",
+        "Notes",
+        "Search",
+        "Health",
+        "Stats",
+        "Settings",
+    ] {
+        assert!(page.contains(&format!("<span>{label}</span>")), "{label}");
+    }
+    assert!(
+        page.contains("class=\"nav on\" aria-current=\"page\" href=\"/\"")
+            || page.contains("<a class=\"nav on\" aria-current=\"page\" href=\"/\">")
+    );
+    assert!(page.contains("<a class=\"skip\" href=\"#main\">"));
+    assert!(page.contains("brain: uitest"));
+    assert!(page.contains("index: "));
+    // Both proposals count for the owner, with the "needs you" badge.
+    assert!(page.contains("<span class=\"n need\">2</span>"), "{page}");
+    assert!(!page.contains("Read-only"));
+    // The saved theme is a class on <html>; the system default has none.
+    assert!(!page.contains("class=\"theme-"));
+    let token = csrf(&owner, &cookie);
+    let r = post_theme(
+        &owner,
+        &cookie,
+        &[origin(&owner)],
+        &format!("csrf={token}&theme=dark"),
+    );
+    assert_eq!(r.status, 303);
+    assert!(get(&owner, "/settings", Some(&cookie))
+        .body
+        .contains("<html lang=\"en\" class=\"theme-dark\">"));
+}
+
+#[test]
+fn read_only_shows_the_banner_and_hides_what_is_private() {
+    let ui = start(false);
+    let cookie = login(&ui);
+    for path in [
+        "/",
+        "/auto",
+        "/notes",
+        "/search",
+        "/health",
+        "/stats",
+        "/settings",
+    ] {
+        let page = get(&ui, path, Some(&cookie)).body;
+        assert!(
+            page.contains(
+                "Read-only: started without your terminal. Approve, edit and settings are off."
+            ),
+            "{path}"
+        );
+    }
+    // The proposal about the private note is not counted: one of the two is.
+    let page = get(&ui, "/", Some(&cookie)).body;
+    assert!(page.contains("<span class=\"n need\">1</span>"), "{page}");
 }
