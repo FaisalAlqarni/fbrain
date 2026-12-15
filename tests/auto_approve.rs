@@ -34,14 +34,45 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// At most this many tests hold the model at once: each starts a resident process that loads it,
+/// and on a busy machine the start times out, which (correctly) keeps every proposal for review
+/// and fails the test for the wrong reason.
+const MODEL_SLOTS: usize = 4;
+
+struct Slot;
+
+static BUSY: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+static FREE: std::sync::Condvar = std::sync::Condvar::new();
+
+impl Slot {
+    fn take() -> Slot {
+        let mut n = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= MODEL_SLOTS {
+            n = FREE.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *BUSY.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        FREE.notify_one();
+    }
+}
+
 struct Fx {
+    // Declared first, so the sandbox (and its resident process) is gone before the slot is free.
     sb: Sandbox,
     b: PathBuf,
+    _slot: Option<Slot>,
 }
 
 /// The `semantic` fixture as a committed git brain with the extra notes the tests use, and the
 /// embedding model installed when `model` is set. `config` is appended to `.fbrain.toml`.
 fn fx_with(config: &str, model: bool) -> Fx {
+    let slot = model.then(Slot::take);
     let sb = Sandbox::new();
     let b = sb.fixture_brain("semantic");
     fs::write(
@@ -76,7 +107,7 @@ fn fx_with(config: &str, model: bool) -> Fx {
     git(&b, &["init", "-q"]);
     git(&b, &["add", "-A"]);
     git(&b, &["commit", "-q", "-m", "init"]);
-    Fx { sb, b }
+    Fx { sb, b, _slot: slot }
 }
 
 const ON: &str = "[auto_approve]\nenabled = true\n";
@@ -802,6 +833,132 @@ fn the_inbox_json_stays_a_plain_list_while_auto_approval_is_not_in_use() {
     let v: Value = serde_json::from_str(&on.inbox(&["--json"])).unwrap();
     assert_eq!(v["pending"].as_array().unwrap().len(), 0);
     assert_eq!(v["auto_approved"].as_array().unwrap().len(), 0);
+}
+
+fn user_llm(f: &Fx, url: &str) {
+    fs::write(
+        f.sb.config_dir().join("config.toml"),
+        format!("[llm]\nprovider = \"openai\"\nbase_url = \"{url}\"\nmodel = \"m1\"\n"),
+    )
+    .unwrap();
+}
+
+fn answer(text: &str) -> (u16, String) {
+    (
+        200,
+        serde_json::json!({"choices": [{"message": {"role": "assistant", "content": text}}]})
+            .to_string(),
+    )
+}
+
+const APPROVE: &str = "{\"verdict\":\"approve\",\"reason\":\"a plain log line\"}";
+
+#[test]
+fn a_model_that_approves_is_recorded_and_sees_the_proposal_and_never_a_private_note() {
+    let f = fx(ON);
+    let stub = common::StubProvider::start(vec![answer(APPROVE)]);
+    user_llm(&f, &stub.url());
+    let v = f.propose(&add("projects/shop/work-log/a.md"), MARATHON);
+    assert_eq!(v["auto"]["approved"], true, "{v}");
+    assert_eq!(v["auto"]["model"], "approve");
+    let msg = f.head("%B");
+    assert!(
+        msg.contains(&format!("fbrain-auto: rules={RULES}; model=approve\n")),
+        "{msg}"
+    );
+    let seen = stub.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/chat/completions");
+    let body = seen[0].body.to_string();
+    assert!(
+        body.contains("marathon route") && body.contains("strict JSON"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("salinity") && !body.contains("Aquarium"),
+        "{body}"
+    );
+    // The digest shows the verdict.
+    assert!(f.inbox(&[]).contains("model approve"));
+}
+
+#[test]
+fn anything_but_a_clean_approve_from_the_model_keeps_the_proposal() {
+    for (reply, why) in [
+        (
+            answer("{\"verdict\":\"review\",\"reason\":\"repeats the deploy note\"}"),
+            "the model asks for a review: repeats the deploy note",
+        ),
+        (
+            answer("Looks fine to me."),
+            "the model check gave no clear answer",
+        ),
+        (
+            answer(&format!("```json\n{APPROVE}\n```")),
+            "the model check gave no clear answer",
+        ),
+        (
+            (500, "{\"error\":\"boom\"}".to_string()),
+            "the model check failed: ",
+        ),
+    ] {
+        let f = fx(ON);
+        let stub = common::StubProvider::start(vec![reply]);
+        user_llm(&f, &stub.url());
+        let v = f.propose(&add("projects/shop/work-log/a.md"), BASIL);
+        let r = kept_reason(&v);
+        assert!(r.starts_with(why), "{r}");
+        assert!(f.exists(&format!("inbox/{}.md", id_of(&v))));
+        assert!(!f.exists("projects/shop/work-log/a.md"));
+        assert_eq!(stub.requests().len(), 1);
+    }
+}
+
+#[test]
+fn a_model_that_does_not_answer_in_time_keeps_the_proposal() {
+    let f = fx(ON);
+    // A server that accepts and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    user_llm(&f, &format!("http://{}", silent.local_addr().unwrap()));
+    let mut c = f.propose_cmd(&add("projects/shop/work-log/a.md"), BASIL);
+    c.env("FBRAIN_TEST_AUTO_MODEL_TIMEOUT_MS", "400")
+        .arg("--json");
+    let v: Value = serde_json::from_slice(&c.assert().success().get_output().stdout).unwrap();
+    assert!(
+        kept_reason(&v).starts_with("the model check failed: "),
+        "{v}"
+    );
+    assert!(f.exists(&format!("inbox/{}.md", id_of(&v))));
+}
+
+#[test]
+fn a_remote_endpoint_over_plain_http_is_refused_and_keeps_the_proposal() {
+    let f = fx(ON);
+    user_llm(&f, "http://example.com/v1");
+    let v = f.propose(&add("projects/shop/work-log/a.md"), BASIL);
+    let r = kept_reason(&v);
+    assert!(
+        r.starts_with("the model check could not start: ") && r.contains("uses http"),
+        "{r}"
+    );
+}
+
+#[test]
+fn model_check_off_or_no_llm_table_never_asks_a_model() {
+    let f = fx("[auto_approve]\nenabled = true\nmodel_check = \"off\"\n");
+    let stub = common::StubProvider::start(vec![answer("no")]);
+    user_llm(&f, &stub.url());
+    let v = f.propose(&add("projects/shop/work-log/a.md"), BASIL);
+    assert_eq!(v["auto"]["approved"], true, "{v}");
+    assert_eq!(v["auto"]["model"], "none");
+    assert!(stub.requests().is_empty());
+    // A rule that fails keeps the proposal without asking, too.
+    let on = fx(ON);
+    let stub = common::StubProvider::start(vec![answer(APPROVE)]);
+    user_llm(&on, &stub.url());
+    let v = on.propose(&add("ME.md"), BASIL);
+    assert_eq!(kept_reason(&v), "ME.md and me/ always need your review");
+    assert!(stub.requests().is_empty());
 }
 
 #[test]

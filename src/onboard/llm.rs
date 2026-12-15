@@ -212,6 +212,17 @@ impl Llm {
 
     /// One completion, no streaming. Sends `tools` only when there are some.
     pub fn complete(&self, system: &str, msgs: &[Msg], tools: &[ToolSpec]) -> Result<Reply> {
+        self.complete_within(system, msgs, tools, Duration::from_secs(300))
+    }
+
+    /// `complete` that gives up after `timeout` for the whole request.
+    pub fn complete_within(
+        &self,
+        system: &str,
+        msgs: &[Msg],
+        tools: &[ToolSpec],
+        timeout: Duration,
+    ) -> Result<Reply> {
         let (url, body) = match self.kind {
             Provider::OpenAi => (
                 format!("{}/chat/completions", self.base_url),
@@ -225,7 +236,7 @@ impl Llm {
         // No redirects: one could carry the key header to another host.
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
-            .timeout(Duration::from_secs(300))
+            .timeout(timeout)
             .build();
         let mut req = agent.post(&url).set("content-type", "application/json");
         match (self.kind, &self.key) {

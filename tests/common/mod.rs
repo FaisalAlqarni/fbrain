@@ -144,6 +144,7 @@ impl Sandbox {
             "FBRAIN_TEST_CHUNK_TOKENS",
             "FBRAIN_TEST_TREAT_AS_REMOTE",
             "FBRAIN_TEST_REDUCE_CHARS",
+            "FBRAIN_TEST_AUTO_MODEL_TIMEOUT_MS",
         ] {
             cmd.env_remove(var);
         }
