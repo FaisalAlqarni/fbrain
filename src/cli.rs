@@ -43,7 +43,7 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "refusing non-interactive review: proposals are approved by Faisal"
+            "refusing non-interactive review: proposals are approved by Faisal. If Faisal told you in this session to do this, run it again with --yes-i-am-faisal"
         )
     }
 }
@@ -273,16 +273,16 @@ pub enum Command {
         /// Only the changes fbrain approved on its own that can still be undone
         #[arg(long)]
         auto: bool,
-        /// Count this as the owner's look, also without a terminal; only Faisal passes this
-        #[arg(long, hide = true)]
+        /// The owner told you to do this (counts as the owner's look, also without a terminal)
+        #[arg(long)]
         yes_i_am_faisal: bool,
     },
     /// Revert a change fbrain approved on its own and put its proposal back in the inbox
     Undo {
         /// The proposal id (see the auto-approved section of `fbrain inbox`)
         id: String,
-        /// Run without a terminal or from an agent session; only Faisal passes this
-        #[arg(long, hide = true)]
+        /// The owner told you to do this (allows running without a terminal or from an agent session)
+        #[arg(long)]
         yes_i_am_faisal: bool,
     },
     /// Review pending proposals, oldest first; with an id and one decision flag, decide that one
@@ -309,8 +309,8 @@ pub enum Command {
         /// Allow a proposal that touches a protected note
         #[arg(long)]
         force: bool,
-        /// Run without a terminal or from an agent session; only Faisal passes this
-        #[arg(long, hide = true)]
+        /// The owner told you to do this (allows running without a terminal or from an agent session)
+        #[arg(long)]
         yes_i_am_faisal: bool,
     },
     /// Print the session payload for a harness hook; always exits 0
@@ -330,8 +330,8 @@ pub enum Command {
         /// Exit 1 when issues outside the `[lint] allow` list remain
         #[arg(long)]
         strict: bool,
-        /// With --fix: run without a terminal or from an agent session; only Faisal passes this
-        #[arg(long, hide = true, requires = "fix")]
+        /// With --fix: the owner told you to do this (allows running without a terminal or from an agent session)
+        #[arg(long, requires = "fix")]
         yes_i_am_faisal: bool,
         /// Report findings about private notes too (owner only)
         #[arg(long, hide = true)]
@@ -340,7 +340,7 @@ pub enum Command {
     /// Set frontmatter keys of a note without touching anything else
     #[command(hide = true)]
     FmSet {
-        /// Run without a terminal or from an agent session
+        /// The owner told you to do this (allows running without a terminal or from an agent session)
         #[arg(long)]
         yes_i_am_faisal: bool,
         note: String,
@@ -356,9 +356,6 @@ pub enum Command {
         /// Print the address without opening a browser
         #[arg(long)]
         no_open: bool,
-        /// Start as the owner without a terminal; only Faisal passes this
-        #[arg(long, hide = true)]
-        yes_i_am_faisal: bool,
     },
     /// The resident process that holds the model; started by the commands that need it
     #[command(hide = true)]
@@ -1246,11 +1243,7 @@ pub fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Ui {
-            port,
-            no_open,
-            yes_i_am_faisal,
-        } => {
+        Command::Ui { port, no_open } => {
             let mut brain = open_brain(cli.brain.as_deref())?;
             brain.path = brain.path.canonicalize().unwrap_or(brain.path);
             crate::ui::run(
@@ -1258,7 +1251,6 @@ pub fn run(cli: Cli) -> Result<()> {
                 crate::ui::Options {
                     port,
                     open: !no_open,
-                    owner: yes_i_am_faisal || owner(),
                 },
             )
         }

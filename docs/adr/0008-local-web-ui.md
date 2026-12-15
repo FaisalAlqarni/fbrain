@@ -1,30 +1,34 @@
-# 0008: The web page is local, one-time-link, read-only unless the owner started it
+# 0008: The web page is local and has no login; agents approve only on the owner's word
 
-Status: accepted. Adds a surface to "agents propose, only the owner approves"; the owner check is
-the same one `review` uses.
+Status: accepted. Amends "agents propose, only the owner approves" (README "Review proposals").
 
 ## Context
 
 Reviewing proposals needs diffs and conflicts side by side, which a terminal does badly. A page on
-localhost is the smallest thing that does. A local web server is also reachable by every program
-and every web page on the machine, so it must not be a way around the owner check.
+localhost is the smallest thing that does. The owner works alone on his own machine and wants it to
+work without friction: no login, no tokens. An earlier draft had a one-time login link, a session
+cookie and a read-only mode; the owner decided against it ("I just want it to work").
 
 ## Decision
 
 1. `fbrain ui` binds `127.0.0.1` only, with one small synchronous server crate (`tiny_http`), pages
    rendered in Rust, assets compiled in, no framework, no build step, nothing loaded from a network.
-2. Owner check at start, as for `review` (`cli::owner()`, or the hidden `--yes-i-am-faisal`). If it fails
-   the server is read-only: it has no write route, and it never shows a private note.
-3. Access is a one-time token printed in the terminal, kept in memory, traded for an HttpOnly,
-   SameSite=Strict session cookie; everything but `/login` and the fixed asset list needs the cookie.
-4. Every request must carry `Host` equal to the server's own `127.0.0.1:<port>` or `localhost:<port>`
-   (DNS rebinding). Writes are POST only, with the cookie, a per-session token in the form, and an
-   `Origin` equal to the server's own; no CORS headers are ever sent.
-5. Every response carries a CSP that allows only this server's files (no inline script or style),
-   `nosniff`, `no-referrer` and `no-store`.
+2. No login, no session, no read-only mode, no owner check in the page. Everything works for whoever
+   opens `http://127.0.0.1:<port>/`. Private notes are shown, marked private.
+3. Two invisible checks stay, because a random website in the owner's browser can otherwise reach
+   `127.0.0.1`: `Host` must be the server's own `127.0.0.1:<port>` or `localhost:<port>` (DNS
+   rebinding), and a write (POST) must carry an `Origin` equal to that. No CORS headers are sent.
+4. Every response carries a CSP that allows only this server's files (no inline script or style),
+   `nosniff`, `Referrer-Policy: same-origin` (with `no-referrer` Chrome sends `Origin: null` and the
+   form is refused) and `no-store`.
+5. Agents do not drive the page. For the CLI, `--yes-i-am-faisal` is now documented in `--help`
+   ("the owner told you to do this"), and the agent rules say: read and check any time; approve,
+   reject, merge or undo only when the owner tells you to in the session.
 
 ## Consequences
 
-A program running as the owner on the same machine can still read the terminal or drive the browser;
-this is the strength of the terminal check, not more. The login link is single use, so a restart is
-needed for a second browser. The tests in `tests/ui_security.rs` spawn the binary and check each rule.
+Any program on the machine can use the page, as it could run `fbrain review --yes-i-am-faisal`
+already: the terminal check was always a convention, not a boundary. `tiny_http` 0.12 allocates the
+declared `Content-Length` when it drops a request whose body was not read, so a request with an absurd
+length can abort the process; it cannot be refused earlier with this crate. `tests/ui_security.rs`
+spawns the binary and checks each remaining rule.

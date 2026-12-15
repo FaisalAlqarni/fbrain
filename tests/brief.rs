@@ -148,7 +148,7 @@ fn a_long_brief_is_truncated_to_the_cap() {
     );
     assert!(out.chars().count() <= 8_800, "{}", out.chars().count());
     assert!(out.contains("[truncated: run fbrain get projects/alpha/BRIEF.md]"));
-    assert!(out.contains("Do not approve or reject proposals"));
+    assert!(out.contains("only when Faisal explicitly tells you to"));
 }
 
 #[test]
@@ -222,8 +222,8 @@ fn output_has_no_em_or_en_dashes_and_no_review_override() {
         None,
     );
     assert!(!out.contains('\u{2013}') && !out.contains('\u{2014}'));
-    assert!(out.contains("Do not approve or reject proposals"));
-    assert!(!out.contains("--yes-i-am-faisal"));
+    assert!(out.contains("only when Faisal explicitly tells you to"));
+    assert!(out.contains("--yes-i-am-faisal"));
     assert!(!out.contains("fm-set"));
 }
 

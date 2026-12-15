@@ -156,8 +156,8 @@ fn agents_md_adds_one_marked_block_and_uninstall_removes_only_it() {
     assert!(after.contains(
         "At the start of a session, run fbrain brief --harness opencode-v1 and read its output."
     ));
-    assert!(after.contains("Do not approve or reject proposals"));
-    assert!(!after.contains("yes-i-am-faisal") && !after.contains("fm-set"));
+    assert!(after.contains("only when Faisal explicitly tells you to"));
+    assert!(after.contains("--yes-i-am-faisal") && !after.contains("fm-set"));
     assert_eq!(
         fs::read_to_string(config_dir(&sb).join("AGENTS.md.fbrain-bak")).unwrap(),
         original

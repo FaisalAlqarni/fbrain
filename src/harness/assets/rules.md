@@ -2,7 +2,7 @@
 
 - Do not answer questions about Faisal's projects, products, decisions, setup or preferences from memory or guesses. Run `fbrain search "<question>"` first and cite the notes you used.
 - Do not edit files in the brain directly. Use `fbrain propose` (or the MCP `propose` tool).
-- Do not approve or reject proposals or run `fbrain review`. Only Faisal does.
+- You may read and check the brain and the inbox at any time (`fbrain inbox`, `fbrain search`, `fbrain get`, `fbrain lint`). Approve, reject, merge or undo a proposal only when Faisal explicitly tells you to in this session, with `fbrain review <id> --approve` (or `--reject`, `--merge-into <note>`) or `fbrain undo <id>`, adding `--yes-i-am-faisal`. Never on your own.
 - Do not use fbrain for code search. semble owns code search.
 - At the end of substantial work, or when asked, propose the lessons, decisions and status changes from the session.
 - When you find a gap or a contradiction between the brain and the code or what Faisal says, ask Faisal one short question and propose the answer.

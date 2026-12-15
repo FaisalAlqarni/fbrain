@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command as Std;
 
-const GUARD: &str = "refusing non-interactive review: proposals are approved by Faisal";
+const GUARD: &str = "refusing non-interactive review: proposals are approved by Faisal. If Faisal told you in this session to do this, run it again with --yes-i-am-faisal";
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Std::new("git")
@@ -200,7 +200,7 @@ fn self_approval_guard_needs_the_flag_when_a_harness_is_set_or_stdin_is_not_a_tt
 }
 
 #[test]
-fn the_flag_is_in_no_help_text() {
+fn the_flag_is_in_the_help_of_review_but_not_the_top_level_list() {
     let sb = Sandbox::new();
     let help = |args: &[&str]| {
         String::from_utf8(
@@ -215,7 +215,7 @@ fn the_flag_is_in_no_help_text() {
         )
         .unwrap()
     };
-    assert!(!help(&["review"]).contains("yes-i-am-faisal"));
+    assert!(help(&["review"]).contains("--yes-i-am-faisal"));
     assert!(!help(&[]).contains("yes-i-am-faisal"));
 }
 

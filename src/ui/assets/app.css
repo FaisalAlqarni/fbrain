@@ -134,14 +134,6 @@ main h2 { margin: 24px 0 4px; font-size: 15px; }
 .soon { margin: 16px 0; color: var(--muted); }
 main.plain { margin: 12vh auto 0; }
 
-.banner {
-  padding: 10px 32px;
-  background: var(--chip); color: var(--ink);
-  border-bottom: 1px solid var(--line);
-  border-left: 4px solid var(--warn);
-  font-weight: 600;
-}
-
 /* Settings */
 .choice { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 16px; padding: 0; border: 0; }
 .choice label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
@@ -172,7 +164,6 @@ main.plain { margin: 12vh auto 0; }
   .foot { margin: 0 0 0 auto; padding: 0 10px; }
   .content { min-height: 0; }
   main { padding: 20px 16px 40px; }
-  .banner { padding: 10px 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -61,10 +61,16 @@ fn help_lists_exactly_the_public_commands() {
     assert_eq!(listed, want);
 }
 
-// Ruling (state.md, security lens 09): the flag is hidden from help and documented in the README.
+// The owner may tell an agent to approve: the flag is in the help of every command that takes it, and in the README.
 #[test]
-fn override_flag_is_in_the_readme_but_not_in_review_help() {
-    assert!(!out(&["review", "--help"]).contains("yes-i-am-faisal"));
+fn override_flag_is_in_the_help_and_the_readme() {
+    for cmd in ["review", "undo", "inbox", "fm-set"] {
+        assert!(
+            out(&[cmd, "--help"]).contains("owner told you to do this"),
+            "{cmd}"
+        );
+    }
+    assert!(out(&["lint", "--help"]).contains("owner told you to do this"));
     let readme =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
     assert!(readme.contains("--yes-i-am-faisal"));

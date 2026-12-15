@@ -56,9 +56,7 @@ impl Screen {
 
 /// What a page needs to know about the session and the brain.
 pub struct Ctx {
-    pub csrf: String,
     pub theme: Theme,
-    pub owner: bool,
     pub brain: String,
     /// Proposals waiting; `None` when the inbox could not be read.
     pub inbox: Option<usize>,
@@ -122,11 +120,6 @@ fn rail(current: Screen, ctx: &Ctx) -> String {
 }
 
 pub fn screen(screen: Screen, ctx: &Ctx) -> String {
-    let banner = if ctx.owner {
-        ""
-    } else {
-        "<div class=\"banner\" role=\"status\">Read-only: started without your terminal. Approve, edit and settings are off.</div>\n"
-    };
     let body = match screen {
         Screen::Settings => settings(ctx),
         Screen::Inbox => waiting(ctx.inbox, "waiting for you"),
@@ -137,7 +130,7 @@ pub fn screen(screen: Screen, ctx: &Ctx) -> String {
         screen.title(),
         ctx.theme,
         &format!(
-            "<a class=\"skip\" href=\"#main\">Skip to content</a>\n<div class=\"app\">\n{}\n<div class=\"content\">\n{banner}<main id=\"main\" tabindex=\"-1\">\n<h1>{}</h1>\n{body}\n</main>\n</div>\n</div>",
+            "<a class=\"skip\" href=\"#main\">Skip to content</a>\n<div class=\"app\">\n{}\n<div class=\"content\">\n<main id=\"main\" tabindex=\"-1\">\n<h1>{}</h1>\n{body}\n</main>\n</div>\n</div>",
             rail(screen, ctx),
             esc(screen.title())
         ),
@@ -156,17 +149,9 @@ fn settings(ctx: &Ctx) -> String {
     let mut out = String::from(
         "<section aria-labelledby=\"theme-h\">\n<h2 id=\"theme-h\">Theme</h2>\n<p class=\"sub\">System follows your operating system's light or dark setting.</p>\n",
     );
-    if !ctx.owner {
-        out.push_str(&format!(
-            "<p>Theme: {}. Read-only: it cannot be changed here.</p>\n</section>",
-            ctx.theme.as_str()
-        ));
-        return out;
-    }
-    out.push_str(&format!(
-        "<form method=\"post\" action=\"/settings/theme\" data-autosubmit>\n<input type=\"hidden\" name=\"csrf\" value=\"{}\">\n<fieldset class=\"choice\">\n<legend class=\"sr\">Theme</legend>\n",
-        esc(&ctx.csrf)
-    ));
+    out.push_str(
+        "<form method=\"post\" action=\"/settings/theme\" data-autosubmit>\n<fieldset class=\"choice\">\n<legend class=\"sr\">Theme</legend>\n",
+    );
     for t in Theme::ALL {
         let label = match t {
             Theme::System => "System",

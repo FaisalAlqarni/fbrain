@@ -160,7 +160,7 @@ fbrain review           # walk them: approve, edit, merge, supersede or reject
 
 Approving a proposal applies it and makes one git commit for that proposal, without touching anything else you had staged. Rejecting deletes the proposal file. A proposal that touches a `protected` note needs `--force`.
 
-`review` refuses to run without a terminal, or when `FBRAIN_HARNESS` is set, unless `--yes-i-am-faisal` is passed. This is a convention that keeps an agent from approving its own proposals by accident. fbrain does not stop an agent that has shell access and chooses to pass the flag. The real boundary is how you sandbox your agents.
+`review` refuses to run without a terminal, or when `FBRAIN_HARNESS` is set, unless `--yes-i-am-faisal` is passed. The flag means "the owner told you to do this": an agent may read and check the brain and the inbox at any time, and approves, rejects, merges or undoes a proposal only when you tell it to in the session. The installed agent rules say so. The flag is in the help of `review`, `undo`, `inbox`, `lint --fix` and `fm-set`. This is a convention that keeps an agent from approving its own proposals by accident. fbrain does not stop an agent that has shell access and chooses to pass the flag. The real boundary is how you sandbox your agents.
 
 The guard knows an agent is running through a marker, `FBRAIN_HARNESS`, that each install arranges as far as the harness allows:
 
@@ -199,20 +199,14 @@ Expect about 500 to 650 MB of memory while it runs with a few clients. The one-t
 ## Web page
 
 ```sh
-fbrain ui                # prints a link and opens it in your browser
-fbrain ui --no-open      # only print the link
+fbrain ui                # prints http://127.0.0.1:<port>/ and opens it in your browser
+fbrain ui --no-open      # only print the address
 fbrain ui --port 8123    # a fixed port; the default is any free one
 ```
 
-`fbrain ui` serves a page for your brain on your own machine. The first step is the frame: the rail (Inbox, Auto-approved, Notes, Search, Health, Stats, Settings) with live counts, and a light, dark or system theme in Settings. The screens themselves arrive in later releases. Stop it with Ctrl-C.
+`fbrain ui` serves a page for your brain on your own machine. The first step is the frame: the rail (Inbox, Auto-approved, Notes, Search, Health, Stats, Settings) with live counts, and a light, dark or system theme in Settings. The screens themselves arrive in later releases. Private notes are not hidden from you: the screens will show them, marked private. Stop it with Ctrl-C.
 
-How it is kept private, in plain words:
-
-- It listens on `127.0.0.1` only, never on a network address. Other computers cannot reach it.
-- It prints a link with a one-time secret, `http://127.0.0.1:<port>/login?t=...`. Open that link in your browser; the page trades the secret for a cookie and moves on to `/`. The link works once, and the secret lives only in memory and in your terminal. Start `fbrain ui` again for a new link. Nothing else on the page works without the cookie.
-- It answers only to its own address (`127.0.0.1:<port>` or `localhost:<port>`), so a web page on another site cannot reach it through your browser (DNS rebinding). Every change is a POST that must carry the page's own token and come from the page's own origin; there is no cross-origin access at all. Pages load nothing from elsewhere: no scripts, styles or fonts from a network, and no inline scripts.
-- It is read-only unless you started it. The same check as `fbrain review` decides: a person at a terminal, no agent marker in the environment. Started any other way (by an agent, a script, or without a terminal) the page shows a banner, has no way to change anything, and shows no private notes.
-- Where it stops: the page defends against other websites and other people. A program running as you on the same machine could read the process's memory or your terminal, and so could drive your browser. That is the same strength as the terminal check on `fbrain review`.
+In plain words: it is local only and there is no login. Anyone who can open `http://127.0.0.1:<port>/` on your machine can use every page. It listens on `127.0.0.1` only, so other computers cannot reach it. It also ignores requests that are not addressed to its own `127.0.0.1` or `localhost` name, and takes a change only from its own pages, so a web page on another site cannot use it through your browser. Pages load nothing from elsewhere. Agents do not use the page; they approve only when you tell them to (see Review proposals).
 
 The theme is kept in fbrain's cache folder, not in the brain.
 
