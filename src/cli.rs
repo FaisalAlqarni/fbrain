@@ -348,6 +348,18 @@ pub enum Command {
         #[arg(required = true)]
         pairs: Vec<String>,
     },
+    /// Open the brain in a local web page: review proposals, browse notes
+    Ui {
+        /// Port to listen on (default: a free port); the address is always 127.0.0.1
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Print the address without opening a browser
+        #[arg(long)]
+        no_open: bool,
+        /// Start as the owner without a terminal; only Faisal passes this
+        #[arg(long, hide = true)]
+        yes_i_am_faisal: bool,
+    },
     /// The resident process that holds the model; started by the commands that need it
     #[command(hide = true)]
     Serve,
@@ -1233,6 +1245,22 @@ pub fn run(cli: Cli) -> Result<()> {
                     .with_context(|| format!("cannot write {}", found.abs_path.display()));
             }
             Ok(())
+        }
+        Command::Ui {
+            port,
+            no_open,
+            yes_i_am_faisal,
+        } => {
+            let mut brain = open_brain(cli.brain.as_deref())?;
+            brain.path = brain.path.canonicalize().unwrap_or(brain.path);
+            let _ = yes_i_am_faisal;
+            crate::ui::run(
+                brain,
+                crate::ui::Options {
+                    port,
+                    open: !no_open,
+                },
+            )
         }
         Command::Mcp => crate::mcp::run(cli.brain.as_deref()),
         Command::Serve => serve::run(config::serve_idle()?),

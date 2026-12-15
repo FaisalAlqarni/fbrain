@@ -33,6 +33,7 @@ tokenizers = { version = "0.22", default-features = false, features = ["fancy-re
 toml = "0.8"
 toml_edit = "0.22"
 unicode-normalization = "0.1.26"
+tiny_http = "0.12"
 url = "2.5.8"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 

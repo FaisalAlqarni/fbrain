@@ -16,3 +16,4 @@ pub mod proposals;
 pub mod review;
 pub mod search;
 pub mod serve;
+pub mod ui;
