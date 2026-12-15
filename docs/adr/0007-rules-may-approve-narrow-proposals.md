@@ -60,3 +60,11 @@ does not need to protect an appended line in a work log if the owner can see it 
 - A change to a note the owner edited recently is not held back (the plan listed it); the append-only
   rule and the undo window cover updates.
 - MCP `propose` does not approve automatically; only the CLI `fbrain propose` does.
+
+## Seen in the web page
+
+`fbrain ui` shows the same list as `fbrain inbox --auto` on its Auto-approved screen, grouped by day with
+the rules that passed, the model verdict, the proposer and the commit, and its Undo button calls the same
+`auto::undo`; a refusal is shown as the message the CLI would print. Opening that screen counts as a look,
+as `fbrain inbox` does. The auto-approval settings can be edited there too (Settings, with a diff and a
+confirming step), and are checked by the same parsing that rejects a bad `[auto_approve]` at start-up.

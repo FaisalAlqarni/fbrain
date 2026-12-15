@@ -188,7 +188,7 @@ fbrain inbox --auto   # only the auto-approved list (with --json, an array)
 fbrain undo <id>      # revert that change and put the proposal back in the inbox (terminal only, like review)
 ```
 
-Each automatic approval is a normal commit with `fbrain-auto` and `fbrain-proposer` trailers. The proposal's own commit comes just before it, so undoing is a plain `git revert`. `undo` refuses, and changes nothing, when the window has passed or the note was edited after the approval in a way that cannot be reverted cleanly. The word `new` marks approvals made since you last ran `fbrain inbox` at a terminal; fbrain keeps that time in its cache folder, not in the brain. Only the CLI `fbrain propose` approves automatically; the MCP `propose` tool never does. The decision is recorded in [ADR 0007](docs/adr/0007-rules-may-approve-narrow-proposals.md).
+In the web page the same list is the Auto-approved screen, with an Undo button. Each automatic approval is a normal commit with `fbrain-auto` and `fbrain-proposer` trailers. The proposal's own commit comes just before it, so undoing is a plain `git revert`. `undo` refuses, and changes nothing, when the window has passed or the note was edited after the approval in a way that cannot be reverted cleanly. The word `new` marks approvals made since you last ran `fbrain inbox` at a terminal; fbrain keeps that time in its cache folder, not in the brain. Only the CLI `fbrain propose` approves automatically; the MCP `propose` tool never does. The decision is recorded in [ADR 0007](docs/adr/0007-rules-may-approve-narrow-proposals.md).
 
 ### The resident process
 
@@ -204,11 +204,19 @@ fbrain ui --no-open      # only print the address
 fbrain ui --port 8123    # a fixed port; the default is any free one
 ```
 
-`fbrain ui` serves a page for your brain on your own machine. The first step is the frame: the rail (Inbox, Auto-approved, Notes, Search, Health, Stats, Settings) with live counts, and a light, dark or system theme in Settings. The screens themselves arrive in later releases. Private notes are not hidden from you: the screens will show them, marked private. Stop it with Ctrl-C.
+`fbrain ui` serves a page for your brain on your own machine. The rail on the left has seven screens:
 
-In plain words: it is local only and there is no login. Anyone who can open `http://127.0.0.1:<port>/` on your machine can use every page. It listens on `127.0.0.1` only, so other computers cannot reach it. It also ignores requests that are not addressed to its own `127.0.0.1` or `localhost` name, and takes a change only from its own pages, so a web page on another site cannot use it through your browser. Pages load nothing from elsewhere. Agents do not use the page; they approve only when you tell them to (see Review proposals).
+- **Inbox**: the proposals waiting for you, oldest first, in fixed columns (kind, note, who, age, how similar to an existing note). Open one to review it: the diff against the note, the similar notes (each opens beside the proposal), and the decision bar with Approve, Edit, Merge into, Reject and Skip. The keys are `j` and `k` to move, `a`, `e`, `m`, `r`, `s` to decide and `?` for help. A protected note asks you to type its path first. Every decision goes through the same code as `fbrain review`.
+- **Auto-approved**: what fbrain approved by itself, by day, with the rules that passed, the commit and an Undo button (the same as `fbrain undo`). Opening it counts as a look, like `fbrain inbox`.
+- **Notes**: the tree by folder, filtered by status, with each note's text, frontmatter, links, backlinks and history (every version, and a diff of any version against the current text).
+- **Search**: the same search as `fbrain search`, with history and as-of options.
+- **Health**: `fbrain doctor` and `fbrain lint`, the installed hooks, and a Fix button that does what `lint --fix` does.
+- **Stats**: decisions per day, approve, auto and reject counts, who proposes, how long proposals wait, and the largest and stalest notes.
+- **Settings**: your brains, repo maps and `[auto_approve]` as a form. A save shows the diff of each file first and writes only when you confirm; comments and keys it does not know stay. The `[llm]` key is never shown. Theme (light, dark or system) is kept in fbrain's cache folder, not in the brain.
 
-The theme is kept in fbrain's cache folder, not in the brain.
+Private notes are not hidden from you: the screens show them, marked private. Stop the page with Ctrl-C.
+
+In plain words: it is local only and there is no login. Anyone who can open `http://127.0.0.1:<port>/` on your machine can use every page. It listens on `127.0.0.1` only, so other computers cannot reach it. It also ignores requests that are not addressed to its own `127.0.0.1` or `localhost` name, and takes a change only from its own pages, so a web page on another site cannot use it through your browser. Pages load nothing from elsewhere. Agents do not use the page; they approve only when you tell them to (see Review proposals). The decision is recorded in [ADR 0008](docs/adr/0008-local-web-ui.md).
 
 
 ## Agents

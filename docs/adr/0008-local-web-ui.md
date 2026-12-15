@@ -32,3 +32,20 @@ already: the terminal check was always a convention, not a boundary. `tiny_http`
 declared `Content-Length` when it drops a request whose body was not read, so a request with an absurd
 length can abort the process; it cannot be refused earlier with this crate. `tests/ui_security.rs`
 spawns the binary and checks each remaining rule.
+
+## The screens (added when they were built)
+
+Inbox, review, Auto-approved, Notes, Search, Health, Stats and Settings. Each page is read through the same
+library code as the CLI; the writes are the same code too (`review::apply`, `auto::undo`, `lint::run` with
+fixes). Nothing is a second implementation of a rule.
+
+- A decision on a protected note needs the note's path typed; a refusal or failure is shown and changes
+  nothing.
+- Notes render markdown with a small renderer of our own: every character is escaped, raw HTML is shown as
+  text, and a link is made only for `http(s)` and for notes of the brain.
+- Settings never writes on the first post. A preview builds the new text with `toml_edit` (comments and keys
+  fbrain does not own stay), checks it with the parsing the rest of fbrain uses and shows the diff; the
+  second, confirming post builds it again and refuses if the file changed in between. An API key is never
+  sent to the browser, not even inside a diff. The brain's `.fbrain.toml` is written, not committed.
+- The signature on the decision bar is set in Homemade Apple (Apache-2.0, Font Diner), the Latin subset,
+  compiled into the binary like the other assets; its licence is in `src/ui/assets/fonts/`.
