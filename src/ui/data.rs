@@ -152,6 +152,19 @@ pub fn strong_score(brain: &Brain) -> f32 {
     )
 }
 
+/// Whether git has a commit touching `rel` made after `since` (seconds since the epoch). False
+/// when the brain is not in git or the history cannot be read.
+pub fn changed_since(brain: &Brain, rel: &str, since: i64) -> bool {
+    if !matches!(brain.git_unavailable(), Ok(None)) {
+        return false;
+    }
+    brain
+        .git_run(&["log", "-1", "--format=%ct"], &[rel.to_string()])
+        .ok()
+        .and_then(|o| o.trim().parse::<i64>().ok())
+        .is_some_and(|t| t > since)
+}
+
 /// A note by a path that came from a file nobody checked: the path must pass the same rules
 /// every write uses (inside the brain, a note, no way out through a link).
 pub fn note(brain: &Brain, raw: &str) -> Option<Note> {

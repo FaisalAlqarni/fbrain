@@ -525,21 +525,56 @@ fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
 
 #[test]
 fn a_note_changed_after_the_proposal_is_flagged_as_stale() {
-    let ui = start("", &[P1]);
-    assert!(!get(&ui, &format!("/review/{}", P1.0))
+    // Stale means a commit on the note newer than the time in the proposal's id; the file's own
+    // timestamp does not count, so a checkout cannot raise a false warning.
+    let ui = start("", &[]);
+    let fresh = (
+        "29990101T000000Z-fresh",
+        "update",
+        "projects/shop/notes.md",
+        "x",
+        "r",
+        "# S\n",
+    );
+    let old = (
+        "20000101T000000Z-old",
+        "update",
+        "projects/shop/notes.md",
+        "x",
+        "r",
+        "# S\n",
+    );
+    put_proposal(&ui.brain, &fresh, "[]");
+    put_proposal(&ui.brain, &old, "[]");
+    // Proposed after the note's last commit: not stale, even though the file is touched now.
+    write(
+        &ui.brain,
+        "projects/shop/notes.md",
+        &read(&ui, "projects/shop/notes.md"),
+    );
+    assert!(!get(&ui, &format!("/review/{}", fresh.0))
         .body
         .contains("Stale"));
-    std::thread::sleep(Duration::from_millis(50));
+    // Proposed before the note's last commit: stale.
+    let b = get(&ui, &format!("/review/{}", old.0)).body;
+    assert!(
+        b.contains("Stale: this note changed after the proposal"),
+        "{b}"
+    );
+    // A new commit on the note makes the later proposal stale too.
     write(
         &ui.brain,
         "projects/shop/notes.md",
         "---\nstatus: active\n---\n# Shop notes\n\nChanged by hand.\n",
     );
-    let b = get(&ui, &format!("/review/{}", P1.0)).body;
-    assert!(
-        b.contains("Stale: this note changed after the proposal"),
-        "{b}"
-    );
+    assert!(!get(&ui, &format!("/review/{}", fresh.0))
+        .body
+        .contains("Stale"));
+    commit_all(&ui.brain, "hand edit");
+    // The clock of this machine is before year 2999, so it stays fresh.
+    assert!(!get(&ui, &format!("/review/{}", fresh.0))
+        .body
+        .contains("Stale"));
     // An add of a note that exists now, and an update of one that does not.
     put_proposal(
         &ui.brain,
@@ -1281,4 +1316,29 @@ fn hostile_text_on_the_digest_is_shown_as_text() {
     );
     let page = get(&a.ui, &location(&r)).body;
     assert_inert(&page, "/auto after a refusal");
+}
+
+#[test]
+fn without_git_there_is_no_stale_warning() {
+    let sb = Sandbox::new();
+    let b = sb.root.join("brain");
+    write(&b, ".fbrain.toml", "name = \"nogit\"\n");
+    write(&b, "n.md", "# N\n\nText.\n");
+    put_proposal(
+        &b,
+        &(
+            "20000101T000000Z-old",
+            "update",
+            "n.md",
+            "x",
+            "r",
+            "# N\n\nNew.\n",
+        ),
+        "[]",
+    );
+    let ui = start_with(sb, b);
+    let page = get(&ui, "/review/20000101T000000Z-old");
+    assert_eq!(page.status, 200);
+    assert!(!page.body.contains("Stale"), "{}", page.body);
+    assert!(page.body.contains("class=\"dl add\""));
 }

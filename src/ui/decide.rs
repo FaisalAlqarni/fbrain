@@ -214,15 +214,15 @@ fn warnings(brain: &Brain, p: &Proposal) -> Vec<String> {
         }
         _ => {}
     }
-    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let proposed = modified(&brain.path.join(&p.rel_path));
-    if let (Some(note), Some(prop)) = (modified(&file), proposed) {
-        if exists && note > prop {
-            out.push(
-                "Stale: this note changed after the proposal was written. The diff is against its current text."
-                    .to_string(),
-            );
-        }
+    // From the history, not the file's timestamp (a checkout touches every file): the note has a
+    // commit newer than the time in the proposal's id. Without git there is no such warning.
+    if exists
+        && data::stamp_of(&p.id).is_some_and(|since| data::changed_since(brain, &target, since))
+    {
+        out.push(
+            "Stale: this note changed after the proposal was written. The diff is against its current text."
+                .to_string(),
+        );
     }
     if let Some(old) = &p.input.supersedes {
         if data::note(brain, old).is_none() {

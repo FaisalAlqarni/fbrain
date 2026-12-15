@@ -352,6 +352,7 @@ kbd {
   .sbs .cols { grid-template-columns: 1fr; }
   .keys, .btn kbd, .crumbs kbd { display: none; }
   .decide { position: static; }
+  .crumbs .step { margin-left: 0; width: 100%; justify-content: space-between; }
   .acts .btn { flex: 1 1 auto; justify-content: center; }
   .rv-head h1 { font-size: 19px; }
   .confirm input { min-width: 0; width: 100%; }
@@ -387,7 +388,7 @@ kbd {
 }
 
 /* The review page fills the height, so the decision bar rests at the bottom of a short page. */
-main.rv { flex: 1; display: flex; flex-direction: column; width: 100%; }
+main.rv { flex: 1; display: flex; flex-direction: column; width: 100%; max-width: none; padding-bottom: 0; }
 main.rv > .decide { margin-top: auto; }
 main.rv > .diffwrap, main.rv > .sbs, main.rv > .editor, main.rv > .merge { margin-bottom: 24px; }
 
