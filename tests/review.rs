@@ -447,6 +447,46 @@ fn merge_into_appends_a_dated_section_and_leaves_the_proposal_target_alone() {
 }
 
 #[test]
+fn merge_line_prints_the_resolved_target_not_the_typed_one() {
+    let sb = Sandbox::new();
+    let b = with_old(&sb, "");
+    let id = propose(
+        &sb,
+        &b,
+        &["--op", "add", "--target", "projects/alpha/new.md"],
+        "Merged text here.\n",
+    );
+    let out = review(&sb, &b, &id, &["--merge-into", "./projects//alpha/old"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sha = git(&b, &["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("merged {id} into projects/alpha/old.md ({})\n", sha.trim())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_merge_prints_the_resolved_target() {
+    let sb = Sandbox::new();
+    let b = with_old(&sb, "");
+    let id = propose(
+        &sb,
+        &b,
+        &["--op", "add", "--target", "projects/alpha/new.md"],
+        "Merged text here.\n",
+    );
+    let screen = review_in_terminal(&sb, &b, b"m\n./projects/alpha/old.md\n");
+    assert!(
+        screen.contains(&format!("merged {id} into projects/alpha/old.md (")),
+        "{screen}"
+    );
+}
+
+#[test]
 fn reject_deletes_the_proposal_and_commits_when_it_was_tracked() {
     let sb = Sandbox::new();
     let b = repo(&sb);

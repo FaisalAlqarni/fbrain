@@ -29,12 +29,13 @@ impl Decision {
     }
 
     /// The line printed once the decision is done, e.g. `approved <id> (<sha7>)`.
-    pub fn done_line(&self, id: &str, commit: Option<&str>) -> String {
+    /// A merge names the note that was written (`applied.changed`), not the path as typed.
+    pub fn done_line(&self, id: &str, applied: &Applied) -> String {
         let mut line = format!("{} {}", self.word(), escape(id));
-        if let Decision::MergeInto { rel_path, .. } = self {
-            line.push_str(&format!(" into {}", escape(rel_path)));
+        if let (Decision::MergeInto { .. }, Some(rel)) = (self, applied.changed.first()) {
+            line.push_str(&format!(" into {}", escape(rel)));
         }
-        if let Some(sha) = commit {
+        if let Some(sha) = &applied.commit {
             line.push_str(&format!(" ({})", &sha[..sha.len().min(7)]));
         }
         line
@@ -1204,7 +1205,7 @@ pub fn interactive(brain: &Brain) -> Result<()> {
             }
             match result {
                 Ok(a) => {
-                    println!("{}", shown.done_line(&p.id, a.commit.as_deref()));
+                    println!("{}", shown.done_line(&p.id, &a));
                     continue 'proposals;
                 }
                 Err(e) => {

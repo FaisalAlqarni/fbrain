@@ -1066,7 +1066,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     json!({"decision": shown.word(), "commit": applied.commit, "changed": applied.changed, "warning": applied.warning})
                 );
             } else {
-                println!("{}", shown.done_line(&id, applied.commit.as_deref()));
+                println!("{}", shown.done_line(&id, &applied));
             }
             Ok(())
         }
