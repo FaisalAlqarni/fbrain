@@ -311,7 +311,7 @@ fn similar(brain: &Brain, p: &Proposal) -> String {
 
 /// A drawn diff: both line numbers, a `+` or `-` (so colour is never the only cue), the text with
 /// its changed words marked.
-fn draw(lines: &[diff::Line]) -> String {
+pub(super) fn draw(lines: &[diff::Line]) -> String {
     let mut out = String::new();
     for row in diff::rows(lines, 3) {
         match row {
@@ -350,7 +350,7 @@ fn draw(lines: &[diff::Line]) -> String {
     out
 }
 
-fn stat(lines: &[diff::Line]) -> String {
+pub(super) fn stat(lines: &[diff::Line]) -> String {
     let n = |k| lines.iter().filter(|l| l.kind == k).count();
     format!(
         "<span class=\"stat\"><span class=\"plus\">+{}</span> <span class=\"minus\">-{}</span></span>",

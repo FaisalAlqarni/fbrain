@@ -392,6 +392,66 @@ main.rv { flex: 1; display: flex; flex-direction: column; width: 100%; max-width
 main.rv > .decide { margin-top: auto; }
 main.rv > .diffwrap, main.rv > .sbs, main.rv > .editor, main.rv > .merge { margin-bottom: 24px; }
 
+/* Notes: tree, one note, history. */
+.n.count, .filter .n, summary .n, h2 .n {
+  font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; padding: 0 7px;
+  border-radius: 999px; background: var(--count-bg); color: var(--count-ink);
+}
+.filters { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 14px; }
+.filter {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--ink); text-decoration: none; background: var(--chip); font-size: 13px;
+}
+.filter:hover { border-color: var(--ink); }
+.filter.on { background: var(--need); border-color: var(--need); color: var(--need-ink); font-weight: 600; }
+.filter.on .n { background: transparent; color: inherit; }
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree ul { margin-left: 18px; border-left: 1px solid var(--line); padding-left: 10px; }
+.tree li { margin: 2px 0; }
+.tree summary { cursor: pointer; padding: 3px 0; }
+.tree .folder { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.tree .leaf { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.tree .leaf a { text-decoration: none; }
+.tree .leaf a:hover { text-decoration: underline; }
+.tree .leaf code { color: var(--muted); font-size: 12px; background: none; border: 0; padding: 0; }
+.st {
+  display: inline-block; font-size: 11.5px; line-height: 1.5; padding: 0 8px; border-radius: 999px;
+  border: 1px solid currentColor; white-space: nowrap; color: var(--ok);
+}
+.st.superseded { color: var(--op-sup); }
+.st.invalidated { color: var(--op-inv); }
+.st.expired, .st.stale { color: var(--warn); }
+.st.done { color: var(--muted); }
+.crumbs-plain { margin: 0 0 4px; font-size: 13px; }
+.fm { border-collapse: collapse; margin: 4px 0 8px; font-size: 13px; max-width: 100%; }
+.fm th, .fm td { text-align: left; vertical-align: top; padding: 3px 16px 3px 0; overflow-wrap: anywhere; }
+.fm th { font-family: var(--mono); font-weight: 500; color: var(--muted); white-space: nowrap; }
+.fmwrap h2, .rel h2, .hist h2 { margin: 18px 0 4px; font-size: 14px; }
+.md { max-width: 78ch; margin: 18px 0 8px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; }
+.md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.4em 0 .4em; line-height: 1.3; }
+.md h2 { font-size: 20px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.md h3 { font-size: 17px; }
+.md h4, .md h5, .md h6 { font-size: 15px; }
+.md p, .md ul, .md ol, .md blockquote, .md pre { margin: 0 0 12px; }
+.md ul, .md ol { padding-left: 24px; }
+.md blockquote { padding: 0 14px; color: var(--muted); border-left: 3px solid var(--line); }
+.md pre {
+  padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow-x: auto; font-size: 12.5px; line-height: 1.5;
+}
+.md pre code { background: none; border: 0; padding: 0; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
+.md .missing { color: var(--warn); border-bottom: 1px dashed currentColor; }
+.rel ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 3px; }
+.rel li { overflow-wrap: anywhere; }
+.rel code { font-size: 12px; color: var(--muted); }
+.versions { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.versions li { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 4px 8px; border-radius: var(--radius); overflow-wrap: anywhere; }
+.versions li[aria-current="true"] { background: var(--sel); }
+.versions .when { font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: nowrap; }
+.versions .acts { margin-left: auto; display: flex; gap: 12px; font-size: 13px; }
+@media (max-width: 760px) { .versions .acts { margin-left: 0; width: 100%; } }
+
 /* Below 980px the rail becomes a top bar. */
 @media (max-width: 980px) {
   .app { grid-template-columns: 1fr; min-height: 0; }

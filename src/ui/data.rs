@@ -165,6 +165,45 @@ pub fn changed_since(brain: &Brain, rel: &str, since: i64) -> bool {
         .is_some_and(|t| t > since)
 }
 
+/// One commit that touched a note.
+pub struct Version {
+    pub sha: String,
+    pub at: i64,
+    pub subject: String,
+}
+
+/// The commits that touched `rel`, newest first; `None` when the brain is not in git.
+pub fn history(brain: &Brain, rel: &str) -> Option<Vec<Version>> {
+    if !matches!(brain.git_unavailable(), Ok(None)) {
+        return None;
+    }
+    let out = match brain.git_run(&["log", "--format=%H%x1f%ct%x1f%s"], &[rel.to_string()]) {
+        Ok(o) => o,
+        Err(e) if e.to_string().contains("does not have any commits") => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    Some(
+        out.lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\u{1f}');
+                Some(Version {
+                    sha: f.next()?.to_string(),
+                    at: f.next()?.parse().ok()?,
+                    subject: f.next().unwrap_or("").to_string(),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The text of `rel` as it was in commit `sha` (a full hex id from `history`).
+pub fn version_text(brain: &Brain, sha: &str, rel: &str) -> Option<String> {
+    if sha.len() < 7 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    brain.git_run(&["show", &format!("{sha}:{rel}")], &[]).ok()
+}
+
 /// A note by a path that came from a file nobody checked: the path must pass the same rules
 /// every write uses (inside the brain, a note, no way out through a link).
 pub fn note(brain: &Brain, raw: &str) -> Option<Note> {
