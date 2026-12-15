@@ -350,3 +350,153 @@ fn notes_need_no_write_route() {
     let r = raw(&ui, "POST", "/notes", &[host(&ui), origin(&ui)], b"x=1");
     assert_eq!(r.status, 405);
 }
+
+// ---------- search ----------
+
+/// A brain with notes worth searching: a private one, a superseded one and an expired one.
+fn search_ui() -> Ui {
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "",
+        &[
+            (
+                "projects/shop/tea.md",
+                &note(
+                    "status: active\n",
+                    "# Tea shipping\n\nOrders of oolong tea ship on Tuesday from the warehouse.\n",
+                ),
+            ),
+            (
+                "projects/shop/coffee.md",
+                &note(
+                    "status: superseded\nvalid_to: 2026-01-01\n",
+                    "# Coffee shipping\n\nOrders of arabica coffee ship on Monday.\n",
+                ),
+            ),
+            (
+                "me/diary.md",
+                &note(
+                    "private: true\n",
+                    "# Diary\n\nThe zebrafish tank needs cleaning on Sunday.\n",
+                ),
+            ),
+            (
+                "projects/shop/old-tea.md",
+                &note(
+                    "status: active\nvalid_to: 2020-01-01\n",
+                    "# Old tea rules\n\nOolong tea rules from 2019.\n",
+                ),
+            ),
+        ],
+    );
+    start_with(sb, b)
+}
+
+#[test]
+fn search_returns_hits_with_scores_and_marks_private_ones() {
+    let ui = search_ui();
+    let r = get(&ui, "/search?q=oolong+tea");
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    assert_no_inline_code(b, "/search");
+    assert!(
+        b.contains("href=\"/notes/projects/shop/tea.md\"") && b.contains("<b>Tea shipping</b>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("class=\"score\">") && b.contains("Orders of oolong tea"),
+        "{b}"
+    );
+    // No model is installed here, so it says why the matches are keywords.
+    assert!(b.contains("Meaning-based search is off"), "{b}");
+    // The form keeps what was asked.
+    assert!(b.contains("value=\"oolong tea\""));
+    // A private note is found and marked.
+    let p = get(&ui, "/search?q=zebrafish").body;
+    assert!(p.contains("Diary") && p.contains("tag private"), "{p}");
+    // No hits and no query say so.
+    assert!(get(&ui, "/search?q=qqqqzzzz")
+        .body
+        .contains("No notes match."));
+    assert!(get(&ui, "/search").body.contains("Type words from a note"));
+    assert!(get(&ui, "/search?q=%20%20")
+        .body
+        .contains("Type words from a note"));
+}
+
+#[test]
+fn search_has_the_clis_history_as_of_and_status_options() {
+    let ui = search_ui();
+    // Superseded and expired notes are left out unless history is asked for.
+    let plain = get(&ui, "/search?q=shipping").body;
+    assert!(
+        plain.contains("Tea shipping") && !plain.contains("Coffee shipping"),
+        "{plain}"
+    );
+    let hist = get(&ui, "/search?q=shipping&history=1").body;
+    assert!(
+        hist.contains("Coffee shipping")
+            && hist.contains("<span class=\"st superseded\">superseded</span>"),
+        "{hist}"
+    );
+    assert!(
+        hist.contains("name=\"history\" value=\"1\" checked"),
+        "{hist}"
+    );
+    let old = get(&ui, "/search?q=oolong&history=1").body;
+    assert!(old.contains("Old tea rules"), "{old}");
+    assert!(!get(&ui, "/search?q=oolong").body.contains("Old tea rules"));
+    // As of a date before the note expired it is valid, and a bad date is refused.
+    let asof = get(&ui, "/search?q=oolong&as_of=2019-06-01").body;
+    assert!(asof.contains("Old tea rules"), "{asof}");
+    assert!(get(&ui, "/search?q=oolong&as_of=yesterday")
+        .body
+        .contains("As of needs a date"));
+    // One status.
+    let only = get(&ui, "/search?q=shipping&history=1&status=superseded").body;
+    assert!(
+        only.contains("Coffee shipping") && !only.contains("Tea shipping"),
+        "{only}"
+    );
+}
+
+#[test]
+fn search_escapes_what_was_typed_and_what_it_finds() {
+    let hostile = "<script>alert(1)</script><b>boom</b>\"'";
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "",
+        &[(
+            "x<img-src=x>.md",
+            &note(
+                "status: active\n",
+                "# <script>alert(1)</script> <b>boom</b>\n\nwordzebra <script>alert(1)</script> <iframe src=x>\n",
+            ),
+        )],
+    );
+    let ui = start_with(sb, b);
+    let r = get(
+        &ui,
+        &format!("/search?q={}", pct(&format!("wordzebra {hostile}"))),
+    );
+    assert_eq!(r.status, 200);
+    assert_inert(&r.body, "typed");
+    let r = get(&ui, "/search?q=wordzebra");
+    assert!(
+        r.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{}",
+        r.body
+    );
+    assert_inert(&r.body, "found");
+    let r = get(
+        &ui,
+        &format!(
+            "/search?q=wordzebra&as_of={}&status={}",
+            pct(hostile),
+            pct(hostile)
+        ),
+    );
+    assert_inert(&r.body, "options");
+}

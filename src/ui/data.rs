@@ -243,40 +243,65 @@ pub fn touches_private(brain: &Brain, p: &Proposal) -> bool {
 pub struct Found {
     pub rel_path: String,
     pub title: String,
+    pub status: crate::note::Status,
+    /// The heading the matching chunk sits under; empty for an unsplit note.
+    pub heading: String,
     pub snippet: String,
     pub score: f32,
     pub private: bool,
 }
 
-/// The CLI's search (the resident process when the model is there, else keywords), for the owner:
-/// private notes included, marked. Inbox files are not notes and are left out.
-pub fn search(brain: &Brain, cache_dir: &Path, text: &str) -> anyhow::Result<Vec<Found>> {
-    use crate::search::{self, Filter, Query, Surface};
+/// The hits, and why meaning-based search was not used when it was not.
+pub struct Searched {
+    pub found: Vec<Found>,
+    pub off: Option<String>,
+}
+
+/// The CLI's search (the resident process when the model is there, else keywords), for the
+/// owner: private notes included, marked. Inbox files are not notes and are left out.
+pub fn search_with(
+    brain: &Brain,
+    cache_dir: &Path,
+    text: &str,
+    filter: crate::search::Filter,
+) -> anyhow::Result<Searched> {
+    use crate::search::{self, Query, Surface};
     if crate::index::text::tokenize(text).is_empty() {
-        return Ok(Vec::new());
+        return Ok(Searched {
+            found: Vec::new(),
+            off: None,
+        });
     }
-    let mut q = Query::new(text, Filter::default());
+    let mut q = Query::new(text, filter);
     q.surface = Surface::Private;
     q.k = 8;
     q.budget_tokens = crate::config::token_budget(Some(brain));
-    let hits = match crate::cli::through_server(brain, |c| c.search(&brain.path, &q))? {
-        Ok(h) => h,
-        Err(_) => {
+    let (hits, off) = match crate::cli::through_server(brain, |c| c.search(&brain.path, &q))? {
+        Ok(h) => (h, None),
+        Err(why) => {
             let index = Index::load_or_build(brain, cache_dir, false, None)?;
-            search::search(&index, &q, None)?
+            (search::search(&index, &q, None)?, Some(why))
         }
     };
-    Ok(hits
+    let found = hits
         .into_iter()
         .filter(|h| !h.rel_path.starts_with("inbox/"))
         .map(|h| Found {
             private: note(brain, &h.rel_path).is_some_and(|n| n.is_private()),
             rel_path: h.rel_path,
             title: h.title,
+            status: h.status,
+            heading: h.heading_path,
             snippet: h.snippet,
             score: h.score,
         })
-        .collect())
+        .collect();
+    Ok(Searched { found, off })
+}
+
+/// `search_with` for a plain query.
+pub fn search(brain: &Brain, cache_dir: &Path, text: &str) -> anyhow::Result<Vec<Found>> {
+    Ok(search_with(brain, cache_dir, text, Default::default())?.found)
 }
 
 #[cfg(test)]
