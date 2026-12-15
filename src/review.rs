@@ -18,6 +18,29 @@ pub enum Decision {
     Reject,
 }
 
+impl Decision {
+    /// The word that says what the decision did: rejected, approved or merged.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Decision::Reject => "rejected",
+            Decision::MergeInto { .. } => "merged",
+            _ => "approved",
+        }
+    }
+
+    /// The line printed once the decision is done, e.g. `approved <id> (<sha7>)`.
+    pub fn done_line(&self, id: &str, commit: Option<&str>) -> String {
+        let mut line = format!("{} {}", self.word(), escape(id));
+        if let Decision::MergeInto { rel_path, .. } = self {
+            line.push_str(&format!(" into {}", escape(rel_path)));
+        }
+        if let Some(sha) = commit {
+            line.push_str(&format!(" ({})", &sha[..sha.len().min(7)]));
+        }
+        line
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Applied {
     /// Sha of the commit that recorded the decision; `None` when nothing was committed.
@@ -1164,6 +1187,7 @@ pub fn interactive(brain: &Brain) -> Result<()> {
                 Some('q') => return Ok(()),
                 _ => continue,
             };
+            let shown = decision.clone();
             let mut result = apply(brain, &p.id, decision.clone());
             if let Err(e) = &result {
                 if e.is::<Protected>() {
@@ -1180,10 +1204,7 @@ pub fn interactive(brain: &Brain) -> Result<()> {
             }
             match result {
                 Ok(a) => {
-                    println!("applied {}", escape(&p.id));
-                    if let Some(sha) = a.commit {
-                        println!("committed {}", &sha[..sha.len().min(7)]);
-                    }
+                    println!("{}", shown.done_line(&p.id, a.commit.as_deref()));
                     continue 'proposals;
                 }
                 Err(e) => {

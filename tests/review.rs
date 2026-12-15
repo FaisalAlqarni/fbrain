@@ -106,7 +106,16 @@ fn approve_add_creates_the_note_stamps_it_and_makes_one_commit() {
         &["--op", "add", "--target", "projects/alpha/new.md"],
         "# New Title\n\nFresh zebra facts.\n",
     );
-    review(&sb, &b, &id, &["--approve"]).success();
+    let out = review(&sb, &b, &id, &["--approve"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sha = git(&b, &["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("approved {id} ({})\n", sha.trim())
+    );
     let note = read(&b, "projects/alpha/new.md");
     let (fm, body) = note
         .strip_prefix("---\n")
@@ -411,7 +420,16 @@ fn merge_into_appends_a_dated_section_and_leaves_the_proposal_target_alone() {
         &["--op", "add", "--target", "projects/alpha/new.md"],
         "Merged text here.\n",
     );
-    review(&sb, &b, &id, &["--merge-into", "projects/alpha/old.md"]).success();
+    let out = review(&sb, &b, &id, &["--merge-into", "projects/alpha/old.md"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sha = git(&b, &["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("merged {id} into projects/alpha/old.md ({})\n", sha.trim())
+    );
     let old = read(&b, "projects/alpha/old.md");
     assert!(
         old.ends_with(&format!(
@@ -438,7 +456,16 @@ fn reject_deletes_the_proposal_and_commits_when_it_was_tracked() {
         &["--op", "add", "--target", "projects/alpha/new.md"],
         "x\n",
     );
-    review(&sb, &b, &id, &["--reject"]).success();
+    let out = review(&sb, &b, &id, &["--reject"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let sha = git(&b, &["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("rejected {id} ({})\n", sha.trim())
+    );
     assert!(!b.join(format!("inbox/{id}.md")).exists());
     assert!(!b.join("projects/alpha/new.md").exists());
     assert_eq!(
@@ -446,6 +473,31 @@ fn reject_deletes_the_proposal_and_commits_when_it_was_tracked() {
         format!("fbrain: reject projects/alpha/new.md ({id})")
     );
     assert_eq!(git(&b, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn json_output_names_the_decision() {
+    let sb = Sandbox::new();
+    let b = repo(&sb);
+    let id = propose(
+        &sb,
+        &b,
+        &["--op", "add", "--target", "projects/alpha/new.md"],
+        "x\n",
+    );
+    let out = sb
+        .cmd()
+        .arg("--json")
+        .arg("--brain")
+        .arg(&b)
+        .args(["review", &id, "--reject", "--yes-i-am-faisal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(v["decision"], "rejected");
 }
 
 #[test]
@@ -458,7 +510,9 @@ fn reject_of_an_untracked_proposal_only_deletes_it() {
         &["--op", "add", "--target", "projects/alpha/new.md"],
         "x\n",
     );
-    review(&sb, &b, &id, &["--reject"]).success();
+    review(&sb, &b, &id, &["--reject"])
+        .success()
+        .stdout(format!("rejected {id}\n"));
     assert!(!b.join(format!("inbox/{id}.md")).exists());
     assert_eq!(head_subject(&b), "init");
 }
@@ -641,20 +695,12 @@ fn a_failed_write_reports_the_path_leaves_no_temp_file_and_commits_nothing() {
     assert!(b.join(format!("inbox/{id}.md")).exists());
 }
 
+/// Runs `fbrain review` on a pseudo-terminal, types `keys`, and returns what it printed.
 #[cfg(unix)]
-#[test]
-fn interactive_review_through_a_terminal_approves_on_a() {
+fn review_in_terminal(sb: &Sandbox, b: &Path, keys: &[u8]) -> String {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::process::Stdio;
-    let sb = Sandbox::new();
-    let b = repo(&sb);
-    let id = propose(
-        &sb,
-        &b,
-        &["--op", "add", "--target", "projects/alpha/new.md"],
-        "x\n",
-    );
     let (mut m, mut s) = (0, 0);
     let rc = unsafe {
         libc::openpty(
@@ -668,14 +714,14 @@ fn interactive_review_through_a_terminal_approves_on_a() {
     assert_eq!(rc, 0);
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) };
     let mut cmd = sb.std_cmd();
-    cmd.arg("--brain").arg(&b).arg("review");
+    cmd.arg("--brain").arg(b).arg("review");
     cmd.stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave.try_clone().unwrap()));
     let mut child = cmd.spawn().unwrap();
     drop((cmd, slave));
     let mut master = std::fs::File::from(master);
-    master.write_all(b"a\n").unwrap();
+    master.write_all(keys).unwrap();
     let mut screen = Vec::new();
     let mut buf = [0u8; 4096];
     // Reading ends with EIO once the child has closed the terminal.
@@ -685,18 +731,47 @@ fn interactive_review_through_a_terminal_approves_on_a() {
         }
         screen.extend_from_slice(&buf[..n]);
     }
-    assert!(
-        child.wait().unwrap().success(),
-        "{}",
-        String::from_utf8_lossy(&screen)
+    let screen = String::from_utf8_lossy(&screen).into_owned();
+    assert!(child.wait().unwrap().success(), "{screen}");
+    screen
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_review_through_a_terminal_approves_on_a() {
+    let sb = Sandbox::new();
+    let b = repo(&sb);
+    let id = propose(
+        &sb,
+        &b,
+        &["--op", "add", "--target", "projects/alpha/new.md"],
+        "x\n",
     );
-    let screen = String::from_utf8_lossy(&screen);
+    let screen = review_in_terminal(&sb, &b, b"a\n");
     assert!(
         screen.contains("[a]pprove [e]dit [m]erge [r]eject [s]kip [q]uit"),
         "{screen}"
     );
+    assert!(screen.contains(&format!("approved {id}")), "{screen}");
     assert!(b.join("projects/alpha/new.md").exists());
     assert!(!b.join(format!("inbox/{id}.md")).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_reject_says_rejected() {
+    let sb = Sandbox::new();
+    let b = repo(&sb);
+    let id = propose(
+        &sb,
+        &b,
+        &["--op", "add", "--target", "projects/alpha/new.md"],
+        "x\n",
+    );
+    let screen = review_in_terminal(&sb, &b, b"r\n");
+    assert!(screen.contains(&format!("rejected {id}")), "{screen}");
+    assert!(!screen.contains("applied"), "{screen}");
+    assert!(!b.join("projects/alpha/new.md").exists());
 }
 
 #[test]

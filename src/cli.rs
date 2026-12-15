@@ -1047,6 +1047,7 @@ pub fn run(cli: Cli) -> Result<()> {
                 debug_assert!(approve);
                 Decision::Approve { force }
             };
+            let shown = decision.clone();
             let applied = match review::apply(&brain, &id, decision) {
                 Ok(a) => a,
                 Err(e) => {
@@ -1062,17 +1063,10 @@ pub fn run(cli: Cli) -> Result<()> {
             if cli.json {
                 println!(
                     "{}",
-                    json!({"commit": applied.commit, "changed": applied.changed, "warning": applied.warning})
+                    json!({"decision": shown.word(), "commit": applied.commit, "changed": applied.changed, "warning": applied.warning})
                 );
             } else {
-                match &applied.commit {
-                    Some(sha) => println!(
-                        "applied {} ({})",
-                        review::escape(&id),
-                        &sha[..sha.len().min(7)]
-                    ),
-                    None => println!("applied {}", review::escape(&id)),
-                }
+                println!("{}", shown.done_line(&id, applied.commit.as_deref()));
             }
             Ok(())
         }
