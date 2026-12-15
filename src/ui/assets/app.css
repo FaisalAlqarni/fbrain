@@ -489,8 +489,8 @@ section h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .bar.invalidate, .bar.invalidated { fill: var(--op-inv); }
 .bar.stale, .bar.expired, .bar.unreadable { fill: var(--warn); }
 .axis { stroke: var(--line); stroke-width: 1; }
-.chart .val { fill: var(--ink); font-size: 11px; font-weight: 600; }
-.chart .lab { fill: var(--muted); font-size: 11px; }
+.chart .val { fill: var(--ink); font-size: 14px; font-weight: 600; }
+.chart .lab { fill: var(--muted); font-size: 13px; }
 .legend { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; margin: 4px 0 8px; padding: 0; font-size: 13px; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--muted); }
 .sw.add { background: var(--op-add); }
@@ -522,7 +522,7 @@ section h2 .n { margin-left: 6px; }
 .field textarea { display: block; width: 100%; margin: 4px 0 0; font-family: var(--mono); font-size: 13px; }
 .field label { cursor: pointer; }
 .kinds label { margin: 0 14px 0 8px; }
-.help { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; max-width: 70ch; }
+.hint { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; max-width: 70ch; }
 .savebar { margin: 20px 0 8px; }
 .confirm .row .sub { margin-left: 8px; }
 

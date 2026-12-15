@@ -193,11 +193,9 @@ fn span(secs: i64) -> String {
 }
 
 fn pct(n: usize, of: usize) -> String {
-    if of == 0 {
-        "-".to_string()
-    } else {
-        format!("{}%", (n * 100 + of / 2) / of)
-    }
+    (n * 100 + of / 2)
+        .checked_div(of)
+        .map_or("-".to_string(), |p| format!("{p}%"))
 }
 
 /// Decisions of the last `DAYS` days, stacked by kind: `[(day number, counts per kind)]`, oldest
@@ -417,9 +415,9 @@ pub fn show(state: &State) -> Reply {
         m
     };
     out.push_str(&format!(
-        "<section aria-labelledby=\"wait-h\">\n<h2 id=\"wait-h\">Time in the inbox</h2>\n<table class=\"facts-table\">\n<tbody>\n<tr><th scope=\"row\">Waiting now</th><td>{}</td><td>{}</td></tr>\n<tr><th scope=\"row\">Oldest waiting</th><td>{}</td><td></td></tr>\n<tr><th scope=\"row\">Median wait before a decision</th><td>{}</td><td></td></tr>\n<tr><th scope=\"row\">Longest wait before a decision</th><td>{}</td><td></td></tr>\n</tbody>\n</table>\n",
+        "<section aria-labelledby=\"wait-h\">\n<h2 id=\"wait-h\">Time in the inbox</h2>\n<table class=\"facts-table\">\n<tbody>\n<tr><th scope=\"row\">Waiting now</th><td>{}{}</td><td></td></tr>\n<tr><th scope=\"row\">Oldest waiting</th><td>{}</td><td></td></tr>\n<tr><th scope=\"row\">Median wait before a decision</th><td>{}</td><td></td></tr>\n<tr><th scope=\"row\">Longest wait before a decision</th><td>{}</td><td></td></tr>\n</tbody>\n</table>\n",
         s.pending.len(),
-        esc(&median(&mut ages).map_or("-".to_string(), |m| format!("median age {}", span(m)))),
+        esc(&median(&mut ages).map_or(String::new(), |m| format!(" (median age {})", span(m)))),
         esc(&oldest.map_or("-".to_string(), span)),
         esc(&median(&mut waited).map_or("-".to_string(), span)),
         esc(&longest.map_or("-".to_string(), span)),

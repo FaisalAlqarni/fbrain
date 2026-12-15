@@ -217,7 +217,7 @@ fn history_lists_the_commits_and_each_version_opens_at_the_same_scale() {
     );
     assert!(v.body.contains("<article class=\"md\"") && v.body.contains("<table class=\"fm\">"));
     assert!(
-        v.body.contains(&format!("Version of "))
+        v.body.contains("Version of ")
             && v.body.contains(&format!("<code>{}</code>", &oldest[..7]))
     );
     assert!(
@@ -945,7 +945,7 @@ fn stats_counts_decisions_proposers_waits_and_notes_from_a_known_history() {
     );
     // Waiting: two now (oldest 3 h), median wait before a decision 1 h, longest 4 h.
     assert!(
-        b.contains("<th scope=\"row\">Waiting now</th><td>2</td>"),
+        b.contains("<th scope=\"row\">Waiting now</th><td>2 (median age 3 h)</td>"),
         "{b}"
     );
     assert!(
@@ -1001,7 +1001,7 @@ fn stats_of_a_brain_outside_git_still_shows_the_inbox_and_the_notes() {
     assert!(r.body.contains("not in git"), "{}", r.body);
     assert!(
         r.body
-            .contains("<th scope=\"row\">Waiting now</th><td>1</td>"),
+            .contains("<th scope=\"row\">Waiting now</th><td>1 (median age"),
         "{}",
         r.body
     );
