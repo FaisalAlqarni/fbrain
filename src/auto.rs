@@ -697,6 +697,10 @@ pub struct Entry {
     pub path: String,
     pub rules: Vec<String>,
     pub model: String,
+    /// Who proposed it (the commit's `fbrain-proposer` trailer).
+    pub proposer: String,
+    /// What it did to the note: `add` or `update`.
+    pub op: String,
     pub sha: String,
     /// Commit time, seconds since the epoch.
     pub committed_at: i64,
@@ -778,6 +782,8 @@ struct Auto {
     path: String,
     rules: Vec<String>,
     model: String,
+    proposer: String,
+    op: String,
 }
 
 /// Every commit that says it is an automatic approval, newest first, and all commits of ours.
@@ -811,6 +817,8 @@ fn auto_commits(brain: &Brain) -> Result<(Vec<Auto>, Vec<Commit>)> {
             path: path.to_string(),
             rules,
             model,
+            proposer: c.trailer(PROPOSER).unwrap_or_default().to_string(),
+            op: head.split_once(' ').map_or(String::new(), |(v, _)| v.to_string()),
         });
     }
     Ok((out, all))
@@ -980,6 +988,8 @@ pub fn digest(brain: &Brain) -> Result<Vec<Entry>> {
                 path: a.path,
                 rules: a.rules,
                 model: a.model,
+                proposer: a.proposer,
+                op: a.op,
                 sha: a.sha,
                 committed_at: a.at,
             }

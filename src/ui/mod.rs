@@ -7,6 +7,7 @@
 
 mod data;
 mod decide;
+mod digest;
 mod diff;
 mod html;
 mod inbox;
@@ -238,6 +239,13 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
                 .collect()
         })
         .unwrap_or_default();
+    if path == "/auto/undo" {
+        return if method == Method::Post {
+            digest::undo(state, request)
+        } else {
+            method_not_allowed("POST")
+        };
+    }
     if let Some(id) = path.strip_prefix("/review/") {
         let Some(id) = html::dec(id) else {
             return Reply::refuse(404, "Not found", "There is nothing at this address.");
@@ -265,6 +273,7 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
                 views::frame(Screen::Inbox, "Inbox", &state.ctx(), "wide", "", &body),
             )
         }
+        Some(Screen::Auto) if reading => digest::show(state, &query),
         Some(screen) if reading => Reply::html(200, views::screen(screen, &state.ctx())),
         Some(_) => method_not_allowed("GET, HEAD"),
         None => Reply::refuse(404, "Not found", "There is nothing at this address."),

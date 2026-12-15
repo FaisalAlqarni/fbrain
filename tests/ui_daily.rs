@@ -836,3 +836,220 @@ fn the_keyboard_script_is_one_external_file() {
         assert!(js.contains(key), "{key}");
     }
 }
+
+// ---------- the auto-approved digest ----------
+
+/// At most one test holds the embedding model at a time: each starts a resident process that
+/// loads it, and automatic approval needs the scores.
+static MODEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const RULES: [&str; 8] = [
+    "enabled",
+    "safe-target",
+    "op",
+    "path",
+    "size",
+    "source",
+    "similarity",
+    "no-secrets",
+];
+const CATS: &str = "Two cats sleep on the warm roof tiles all afternoon.\n";
+const MARATHON: &str = "The marathon route crosses the river twice near the old stone bridge.\n";
+
+struct Auto {
+    ui: Ui,
+    _model: std::sync::MutexGuard<'static, ()>,
+}
+
+/// A brain with automatic approval on, the embedding model installed, and the UI running.
+fn auto_ui(config: &str) -> Auto {
+    let guard = MODEL.lock().unwrap_or_else(|e| e.into_inner());
+    let sb = Sandbox::new();
+    let b = sb.fixture_brain("semantic");
+    fs::write(b.join(".fbrain.toml"), format!("name = \"semantic\"\n{config}")).unwrap();
+    write(&b, "projects/shop/work-log/2026-12.md", "# Work log\n\n- Monday: the build was fixed.\n");
+    sb.cmd()
+        .env(
+            "FBRAIN_TEST_MODEL_DIR",
+            std::env::var("FBRAIN_TEST_MODEL_DIR").expect("set FBRAIN_TEST_MODEL_DIR"),
+        )
+        .env_remove("FBRAIN_OFFLINE")
+        .args(["doctor", "--fix"])
+        .assert()
+        .success();
+    git(&b, &["init", "-q"]);
+    commit_all(&b, "init");
+    Auto {
+        ui: start_with(sb, b),
+        _model: guard,
+    }
+}
+
+impl Auto {
+    /// Proposes `body` for `target` as `by`; the commit is dated `date` when given. Returns the
+    /// proposal id.
+    fn propose(&self, target: &str, by: &str, body: &str, date: Option<&str>) -> String {
+        let mut c = self.ui.sb.cmd();
+        c.env(
+            "FBRAIN_TEST_MODEL_DIR",
+            std::env::var("FBRAIN_TEST_MODEL_DIR").unwrap(),
+        )
+        .env_remove("FBRAIN_OFFLINE");
+        if let Some(d) = date {
+            c.env("GIT_COMMITTER_DATE", d).env("GIT_AUTHOR_DATE", d);
+        }
+        c.arg("--brain")
+            .arg(&self.ui.brain)
+            .arg("propose")
+            .args(["--rationale", "r", "--source", "s", "--by", by])
+            .args(["--op", "add", "--target", target])
+            .write_stdin(body.to_string())
+            .assert()
+            .success();
+        let subject = git_out(&self.ui.brain, &["log", "-1", "--format=%s"]);
+        subject
+            .trim()
+            .strip_suffix(')')
+            .and_then(|s| s.rsplit_once(" ("))
+            .map(|(_, id)| id.to_string())
+            .unwrap_or_else(|| panic!("not auto-approved: {subject}"))
+    }
+}
+
+#[test]
+fn the_digest_lists_carbon_copies_by_day_with_why_they_qualified() {
+    let a = auto_ui("[auto_approve]\nenabled = true\n");
+    let then = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 2 * 86400;
+    let old = a.propose(
+        "projects/shop/work-log/old.md",
+        "claude-code",
+        MARATHON,
+        Some(&format!("{then} +0000")),
+    );
+    let new = a.propose("projects/shop/work-log/today.md", "codex", CATS, None);
+    let ui = &a.ui;
+    let sha = |id: &str| {
+        let out = git_out(&ui.brain, &["log", "--format=%H", &format!("--grep=({id})$")]);
+        out.lines().next().unwrap().to_string()
+    };
+    let r = get(ui, "/auto");
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    assert_no_inline_code(b, "/auto");
+    for (id, target, by) in [
+        (&new, "projects/shop/work-log/today.md", "codex"),
+        (&old, "projects/shop/work-log/old.md", "claude-code"),
+    ] {
+        assert!(b.contains(&format!("<code>{target}</code>")), "{target}\n{b}");
+        assert!(b.contains(&format!("from <b>{by}</b>")), "{by}");
+        assert!(b.contains(&format!("<code>{}</code>", sha7(&sha(id)))), "{id}");
+        assert!(b.contains(&format!("name=\"id\" value=\"{id}\"")), "{id}");
+    }
+    for rule in RULES {
+        assert!(b.contains(&format!("<span class=\"rule\">{rule}</span>")), "{rule}");
+    }
+    assert!(b.contains("no model check") && b.contains("carbon copy"));
+    assert!(b.contains("<span class=\"op add\">add</span>"));
+    assert!(b.contains("7 days left") && b.contains("5 days left"), "{b}");
+    // Two days, newest first, each with its own heading.
+    assert_eq!(b.matches("<section class=\"day\"").count(), 2, "{b}");
+    assert!(b.find("today.md").unwrap() < b.find("old.md").unwrap());
+    assert!(b.contains("1 change"));
+    // Never looked: both are new.
+    assert_eq!(b.matches("tag new").count(), 2, "{b}");
+}
+
+#[test]
+fn viewing_the_digest_is_a_look_and_the_inbox_line_follows_it() {
+    let a = auto_ui("[auto_approve]\nenabled = true\n");
+    a.propose("projects/shop/work-log/a.md", "codex", CATS, None);
+    a.propose("projects/shop/work-log/b.md", "codex", MARATHON, None);
+    let ui = &a.ui;
+    let inbox = get(ui, "/").body;
+    assert!(inbox.contains("<a href=\"/auto\">2 auto-approved since you last looked</a>"), "{inbox}");
+    // The inbox does not count as a look; the digest does.
+    assert!(get(ui, "/").body.contains("2 auto-approved since you last looked"));
+    let first = get(ui, "/auto").body;
+    assert_eq!(first.matches("tag new").count(), 2);
+    assert!(first.contains("2 new since you last looked"));
+    let second = get(ui, "/auto").body;
+    assert_eq!(second.matches("tag new").count(), 0, "{second}");
+    assert!(second.contains("0 new since you last looked"));
+    assert!(get(ui, "/").body.contains("<a href=\"/auto\">2 auto-approved, none new</a>"));
+    // The rail counts what can still be undone.
+    assert!(second.contains("<span class=\"n\">2</span>"), "{second}");
+}
+
+#[test]
+fn undo_reverts_the_change_with_the_cli_s_code_and_shows_a_refusal_as_a_message() {
+    let a = auto_ui("[auto_approve]\nenabled = true\n");
+    let id = a.propose("projects/shop/work-log/a.md", "codex", CATS, None);
+    let ui = &a.ui;
+    let auto_commit = head(ui);
+    assert!(read(ui, "projects/shop/work-log/a.md").contains("roof tiles"));
+    // A write from another site is refused and changes nothing.
+    for from in [None, Some(("Origin", "http://evil.example".to_string()))] {
+        let r = post_from(ui, "/auto/undo", &[("id", &id)], from);
+        assert_eq!(r.status, 403);
+    }
+    assert_eq!(head(ui), auto_commit);
+    assert_eq!(post(ui, "/auto/undo", &[]).status, 400);
+    assert_eq!(get(ui, "/auto/undo").status, 405);
+    // The undo.
+    let r = post(ui, "/auto/undo", &[("id", &id)]);
+    let to = location(&r);
+    assert_eq!(to, "/auto?done=1");
+    let after = head(ui);
+    assert_ne!(after, auto_commit);
+    assert_eq!(git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(), format!("undo {id}"));
+    assert!(!ui.brain.join("projects/shop/work-log/a.md").exists());
+    assert!(ui.brain.join(format!("inbox/{id}.md")).exists());
+    let page = get(ui, &to).body;
+    assert!(page.contains(&format!("undone {id} ({})", sha7(&after))), "{page}");
+    assert!(page.contains("class=\"notice\"") && page.contains("Nothing to look at"), "{page}");
+    // It is a pending proposal again.
+    assert!(get(ui, "/").body.contains(&format!("href=\"/review/{id}\"")));
+    // Undoing twice, and undoing what was never auto-approved, say why.
+    let r = post(ui, "/auto/undo", &[("id", &id)]);
+    let page = get(ui, &location(&r)).body;
+    assert!(page.contains("class=\"notice bad\"") && page.contains("already undone"), "{page}");
+    let r = post(ui, "/auto/undo", &[("id", "nothing-here")]);
+    let page = get(ui, &location(&r)).body;
+    assert!(page.contains("Not undone: no auto-approved change for proposal nothing-here"), "{page}");
+    assert_eq!(head(ui), after);
+}
+
+#[test]
+fn an_empty_digest_says_whether_automatic_approval_is_on() {
+    let off = start("", &[]);
+    let b = get(&off, "/auto").body;
+    assert!(b.contains("Automatic approval is off"), "{b}");
+    assert!(b.contains("<code>[auto_approve]</code>"));
+    assert_no_inline_code(&b, "empty /auto");
+    let on = start("[auto_approve]\nenabled = true\n", &[]);
+    let b = get(&on, "/auto").body;
+    assert!(b.contains("Nothing has been approved automatically"), "{b}");
+    assert!(!b.contains("Automatic approval is off"));
+}
+
+#[test]
+fn hostile_text_on_the_digest_is_shown_as_text() {
+    let a = auto_ui("[auto_approve]\nenabled = true\n");
+    a.propose(
+        "projects/shop/work-log/a<img-src=x>.md",
+        "<script>alert(1)</script><b>boom</b>",
+        CATS,
+        None,
+    );
+    let b = get(&a.ui, "/auto").body;
+    assert!(b.contains("&lt;img-src=x&gt;"), "{b}");
+    assert!(b.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{b}");
+    assert_inert(&b, "/auto");
+    let r = post(&a.ui, "/auto/undo", &[("id", "<script>alert(1)</script><b>boom</b>")]);
+    let page = get(&a.ui, &location(&r)).body;
+    assert_inert(&page, "/auto after a refusal");
+}

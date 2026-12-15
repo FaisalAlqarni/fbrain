@@ -239,6 +239,8 @@ mod tests {
             ("--ink", "--carbon-bg"),
             ("--muted", "--carbon-bg"),
             ("--carbon", "--bg"),
+            ("--carbon", "--chip"),
+            ("--muted", "--chip"),
         ];
         for (name, t) in [
             ("light", tokens(block(":root {"))),
