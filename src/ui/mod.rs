@@ -1,13 +1,26 @@
 //! `fbrain ui`: a small local web server for the owner's browser. Synchronous (`tiny_http`),
 //! bound to 127.0.0.1 only, pages rendered here from the same library code the CLI uses, assets
 //! compiled into the binary.
+//!
+//! Who may do what: the server starts as the owner's session only when `cli::owner()` (or the
+//! hidden `--yes-i-am-faisal`) says so; otherwise it is read-only and has no write route at all.
+//! A browser gets in with the one-time link printed in the terminal; see `security`.
 
 mod html;
+mod prefs;
+mod security;
+mod views;
 
 use crate::brain::Brain;
+use crate::search::Surface;
 use anyhow::{anyhow, bail, Result};
+use prefs::Theme;
+use security::Session;
+use std::io::Read;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use views::Screen;
 
 /// What `fbrain ui` was asked to do.
 pub struct Options {
@@ -15,6 +28,8 @@ pub struct Options {
     pub port: u16,
     /// Open the browser once the server is up.
     pub open: bool,
+    /// Started by the owner (see `cli::owner`); false means read-only.
+    pub owner: bool,
 }
 
 /// An answer before it is written to the socket.
@@ -36,11 +51,44 @@ impl Reply {
     pub fn html(status: u16, body: String) -> Reply {
         Reply::new(status, "text/html; charset=utf-8", body)
     }
+
+    /// A short page saying why a request was refused.
+    pub fn refuse(status: u16, title: &str, text: &str) -> Reply {
+        Reply::html(status, views::message(title, text))
+    }
+
+    pub fn redirect(location: &str) -> Reply {
+        let mut r = Reply::new(303, "text/plain; charset=utf-8", "");
+        r.headers.push(("Location", location.to_string()));
+        r
+    }
+
+    fn allow(mut self, methods: &str) -> Reply {
+        self.headers.push(("Allow", methods.to_string()));
+        self
+    }
 }
 
 /// Everything a request handler may read.
 pub struct State {
     pub brain: Brain,
+    pub port: u16,
+    /// The owner's session: writes are possible. False: read-only, no private notes.
+    pub owner: bool,
+    auth: security::Auth,
+    /// Where the UI keeps its own preferences (not the brain).
+    prefs_dir: PathBuf,
+}
+
+impl State {
+    /// What this session may see of the brain: private notes only in an owner session.
+    pub fn surface(&self) -> Surface {
+        if self.owner {
+            Surface::Private
+        } else {
+            Surface::Cli
+        }
+    }
 }
 
 /// The fixed list of static files: the URL path is looked up here and never turned into a
@@ -67,13 +115,26 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
     if !addr.ip().is_loopback() {
         bail!("refusing to serve on {addr}: only 127.0.0.1 is allowed");
     }
-    let state = Arc::new(State { brain });
-    let url = format!("http://127.0.0.1:{}/", addr.port());
-    println!("fbrain ui: {url}");
+    let (auth, token) = security::Auth::new()?;
+    let state = Arc::new(State {
+        brain,
+        port: addr.port(),
+        owner: opts.owner,
+        auth,
+        prefs_dir: crate::config::cache_dir()?,
+    });
+    let url = format!("http://127.0.0.1:{}/login?t={token}", state.port);
+    if state.owner {
+        println!("fbrain ui: started as the owner (approve, edit and settings are on)");
+    } else {
+        println!("fbrain ui: started read-only (no terminal, so approve, edit and settings are off; private notes are hidden)");
+    }
+    println!("Open this link in your browser. It works once:");
+    println!("{url}");
     println!("Press Ctrl-C to stop.");
     if opts.open {
         if let Err(why) = open_browser(&url) {
-            println!("could not open a browser ({why}); open the address above yourself");
+            println!("could not open a browser ({why}); open the link above yourself");
         }
     }
     for request in server.incoming_requests() {
@@ -85,7 +146,8 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
 }
 
 fn serve_one(state: &State, mut request: tiny_http::Request) {
-    let reply = handle(state, &mut request);
+    let mut reply = handle(state, &mut request);
+    security::harden(&mut reply);
     let mut response = tiny_http::Response::from_data(reply.body).with_status_code(reply.status);
     for (name, value) in reply.headers {
         if let Ok(h) = tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()) {
@@ -96,29 +158,171 @@ fn serve_one(state: &State, mut request: tiny_http::Request) {
     let _ = request.respond(response);
 }
 
-/// Routes one request.
+/// The values of header `name`, in order.
+fn header_values(request: &tiny_http::Request, name: &str) -> Vec<String> {
+    request
+        .headers()
+        .iter()
+        .filter(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str().to_string())
+        .collect()
+}
+
+/// Routes one request. The order is the security model: Host, then static files and the login,
+/// then the session, then (for writes) read-only, Origin, body, CSRF token.
 fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
-    let path = request.url().split('?').next().unwrap_or("/").to_string();
+    use tiny_http::Method;
+    if !security::host_ok(&header_values(request, "Host"), state.port) {
+        return Reply::refuse(
+            421,
+            "Wrong address",
+            "This server answers only on its own 127.0.0.1 or localhost address.",
+        );
+    }
+    let url = request.url().to_string();
+    let (path, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
     let method = request.method().clone();
-    if method != tiny_http::Method::Get && method != tiny_http::Method::Head {
-        return Reply::html(405, html::page("Not allowed", "<p>Method not allowed.</p>"));
+    let reading = method == Method::Get || method == Method::Head;
+
+    if let Some((kind, bytes)) = asset(path) {
+        return if reading {
+            Reply::new(200, kind, bytes)
+        } else {
+            method_not_allowed("GET, HEAD")
+        };
     }
-    if let Some((kind, bytes)) = asset(&path) {
-        return Reply::new(200, kind, bytes);
+    if path == "/login" {
+        return if reading {
+            login(state, query)
+        } else {
+            method_not_allowed("GET, HEAD")
+        };
     }
-    match path.as_str() {
-        "/" => Reply::html(
-            200,
-            html::page(
-                "Inbox",
-                &format!(
-                    "<h1>fbrain</h1>
-<p>brain: {}</p>",
-                    html::esc(&state.brain.config.name)
+
+    let cookies = header_values(request, "Cookie");
+    let Some(session) = state
+        .auth
+        .session(&security::cookie_values(&cookies, security::COOKIE))
+    else {
+        return Reply::refuse(
+            401,
+            "Not signed in",
+            "Open the link printed in your terminal.",
+        );
+    };
+
+    if path == "/settings/theme" {
+        return if method == Method::Post {
+            post_theme(state, request, &session)
+        } else {
+            method_not_allowed("POST")
+        };
+    }
+    match Screen::from_path(path) {
+        Some(screen) if reading => {
+            let theme = prefs::load(&state.prefs_dir);
+            Reply::html(
+                200,
+                views::screen(screen, &session.csrf, theme, state.owner),
+            )
+        }
+        Some(_) => method_not_allowed("GET, HEAD"),
+        None => Reply::refuse(404, "Not found", "There is nothing at this address."),
+    }
+}
+
+fn method_not_allowed(allow: &str) -> Reply {
+    Reply::refuse(405, "Not allowed", "That method is not allowed here.").allow(allow)
+}
+
+/// Trades the one-time token for a session cookie and sends the browser to `/`, so the token is
+/// not left in the address bar or the history as the working URL.
+fn login(state: &State, query: &str) -> Reply {
+    let given = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "t")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    match state.auth.login(&given) {
+        Ok(Some(session)) => {
+            let mut r = Reply::redirect("/");
+            r.headers.push((
+                "Set-Cookie",
+                format!(
+                    "{}={}; HttpOnly; SameSite=Strict; Path=/",
+                    security::COOKIE,
+                    session.id
                 ),
-            ),
+            ));
+            r
+        }
+        Ok(None) => Reply::refuse(
+            403,
+            "Link not valid",
+            "This link is wrong or was already used. Stop fbrain ui and start it again for a new one.",
         ),
-        _ => Reply::html(404, html::page("Not found", "<p>Not found.</p>")),
+        Err(_) => Reply::refuse(500, "Error", "Could not make a session."),
+    }
+}
+
+/// `POST /settings/theme`: the one write route. Every check below must pass.
+fn post_theme(state: &State, request: &mut tiny_http::Request, session: &Session) -> Reply {
+    if !state.owner {
+        return Reply::refuse(
+            403,
+            "Read-only",
+            "Started without your terminal, so this is off.",
+        );
+    }
+    if !security::origin_ok(&header_values(request, "Origin"), state.port) {
+        return Reply::refuse(403, "Refused", "The request did not come from this page.");
+    }
+    let is_form = header_values(request, "Content-Type").iter().any(|c| {
+        c.split(';').next().is_some_and(|m| {
+            m.trim()
+                .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+        })
+    });
+    if !is_form {
+        return Reply::refuse(415, "Refused", "Unsupported content type.");
+    }
+    if request
+        .body_length()
+        .is_some_and(|n| n > security::MAX_BODY)
+    {
+        return Reply::refuse(413, "Too large", "The request is too large.");
+    }
+    let mut body = Vec::new();
+    let limit = security::MAX_BODY as u64 + 1;
+    if request
+        .as_reader()
+        .take(limit)
+        .read_to_end(&mut body)
+        .is_err()
+        || body.len() > security::MAX_BODY
+    {
+        return Reply::refuse(413, "Too large", "The request is too large.");
+    }
+    let (mut csrf, mut theme) = (None, None);
+    for (k, v) in url::form_urlencoded::parse(&body) {
+        match k.as_ref() {
+            "csrf" if csrf.is_none() => csrf = Some(v.into_owned()),
+            "theme" if theme.is_none() => theme = Some(v.into_owned()),
+            _ => {}
+        }
+    }
+    if !csrf.is_some_and(|c| security::ct_eq(&c, &session.csrf)) {
+        return Reply::refuse(
+            403,
+            "Refused",
+            "This page is out of date. Reload and try again.",
+        );
+    }
+    let Some(theme) = theme.as_deref().and_then(Theme::parse) else {
+        return Reply::refuse(400, "Refused", "Unknown theme.");
+    };
+    match prefs::save(&state.prefs_dir, theme) {
+        Ok(()) => Reply::redirect("/settings"),
+        Err(_) => Reply::refuse(500, "Error", "Could not save the preference."),
     }
 }
 

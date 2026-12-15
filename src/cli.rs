@@ -1253,12 +1253,12 @@ pub fn run(cli: Cli) -> Result<()> {
         } => {
             let mut brain = open_brain(cli.brain.as_deref())?;
             brain.path = brain.path.canonicalize().unwrap_or(brain.path);
-            let _ = yes_i_am_faisal;
             crate::ui::run(
                 brain,
                 crate::ui::Options {
                     port,
                     open: !no_open,
+                    owner: yes_i_am_faisal || owner(),
                 },
             )
         }
