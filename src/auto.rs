@@ -1407,12 +1407,12 @@ mod tests {
             max_bytes: 10,
             ..cfg()
         };
-        let at = input(Op::Add, LOG, "0123456789");
+        let at = input(Op::Add, LOG, "abcdefghij");
         assert!(matches!(
             check(&small, &facts(&at, None)),
             Verdict::Auto { .. }
         ));
-        let over = input(Op::Add, LOG, "01234567890");
+        let over = input(Op::Add, LOG, "abcdefghijk");
         assert_eq!(
             reason(check(&small, &facts(&over, None))),
             "the body is 11 bytes, over max_bytes 10"

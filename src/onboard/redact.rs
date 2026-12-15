@@ -99,8 +99,8 @@ fn assignment(s: &[u8]) -> Option<(usize, usize)> {
     (n > 0 && (strong || secret_looking(&s[i..i + n]))).then_some((i, n))
 }
 
-/// A value that looks like a credential: a quoted string of 8 or more characters, or a run of
-/// 8 or more letters, digits and `+/_-.=` with at least one of each of letters and digits.
+/// A value that looks like a credential: a quoted string of 8 or more characters, a run of 16 or
+/// more letters, digits and `+/_-.=`, or a shorter run (8 or more) that has both letters and digits.
 fn secret_looking(v: &[u8]) -> bool {
     if let Some(q @ (b'"' | b'\'')) = v.first() {
         let inner = &v[1..];
@@ -111,7 +111,10 @@ fn secret_looking(v: &[u8]) -> bool {
         .copied()
         .take_while(|b| b.is_ascii_alphanumeric() || b"+/_-.=".contains(b))
         .collect();
-    run.len() >= 8 && run.iter().any(u8::is_ascii_alphabetic) && run.iter().any(u8::is_ascii_digit)
+    run.len() >= 16
+        || (run.len() >= 8
+            && run.iter().any(u8::is_ascii_alphabetic)
+            && run.iter().any(u8::is_ascii_digit))
 }
 
 /// `password is hunter2`: the offset where the word starts and its length.
@@ -205,9 +208,12 @@ fn email(s: &[u8]) -> Option<usize> {
         .rposition(|b| b.is_ascii_alphanumeric())
         .map_or(0, |p| p + 1)];
     let tld = domain.rsplit(|b| *b == b'.').next().unwrap_or_default();
+    // `notes@2026-12.md` is a file name; `jane@company.rs` is an address.
+    let stem = &domain[..domain.len().saturating_sub(tld.len() + 1)];
     let file = FILE_TYPES
         .iter()
-        .any(|t| tld.eq_ignore_ascii_case(t.as_bytes()));
+        .any(|t| tld.eq_ignore_ascii_case(t.as_bytes()))
+        && !stem.iter().any(u8::is_ascii_alphabetic);
     // `git@github.com:org/repo.git` is an ssh address, `notes@2026-12.md` a file name.
     let ssh = dom.get(n) == Some(&b':');
     let ok = domain.contains(&b'.')
@@ -247,8 +253,39 @@ fn phone(s: &[u8]) -> Option<usize> {
     local_layout(s)
 }
 
+/// A mobile or local number written without separators, or with one after the area code:
+/// `0551234567`, `055 1234567`, `966551234567`. Not inside a longer number or a word.
+fn compact_number(s: &[u8]) -> Option<usize> {
+    let digits = |from: usize, n: usize| {
+        s.get(from..from + n)
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    };
+    let end = if s.starts_with(b"9665") && digits(0, 12) {
+        12
+    } else if s.first() == Some(&b'0') && s.get(1).is_some_and(|d| (b'1'..=b'9').contains(d)) {
+        if digits(0, 10) {
+            10
+        } else if s.get(1) == Some(&b'5')
+            && digits(2, 1)
+            && matches!(s.get(3), Some(b' ' | b'-'))
+            && digits(4, 7)
+        {
+            11
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let touches = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    (!touches(s.get(end))).then_some(end)
+}
+
 /// `(ddd) ddd-dddd`, `ddd-ddd-dddd` or `ddd ddd dddd`, not inside a longer number.
 fn local_layout(s: &[u8]) -> Option<usize> {
+    if let Some(end) = compact_number(s) {
+        return Some(end);
+    }
     let digits = |from: usize, n: usize| {
         s.get(from..from + n)
             .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
@@ -497,6 +534,10 @@ mod tests {
             "+1 (555) 123-4567",
             "055 123 4567",
             "00966551234567",
+            "0551234567",
+            "966551234567",
+            "055 1234567",
+            "055-1234567",
         ] {
             assert_eq!(
                 redact(&format!("call {t} now")),
@@ -519,6 +560,11 @@ mod tests {
             "Counts 10 20 30 40 50 rows.",
             "Released on 15 12 2026 1530.",
             "Population 1 000 000 000 approx.",
+            "epoch 1765800000 and 1765800000123",
+            "ticket ADV-123456789 and ADV123456789",
+            "sha 0a1b2c3d4e5f60718293 and 3f786850e387550fdab836ed7e6dc881de23001b",
+            "version 10.20.30 build 0123456789012",
+            "0000000000",
         ] {
             assert_eq!(redact(t), t, "{t}");
         }
@@ -532,7 +578,7 @@ mod tests {
             "**Token:** rotated by ops.",
             "Pinged git@github.com:org/repo.git",
             "Read notes@2026-12.md later.",
-            "see a@b.toml and c@d.json",
+            "see 1@2026.toml and 3@4.json",
             "token: short",
         ] {
             assert_eq!(redact(t), t, "{t}");
@@ -542,6 +588,14 @@ mod tests {
             ("{\"token\": \"abcdefghij\"}", "{\"token\": [redacted]"),
             ("GITHUB_TOKEN=ghx9f8e7d6c5b4a", "GITHUB_TOKEN=[redacted]"),
             ("mail me at a.b@c.org", "mail me at [redacted]"),
+            ("jane@company.rs", "[redacted]"),
+            ("write a.b@shop.md now", "write [redacted] now"),
+            (
+                "REFRESH_TOKEN=abcdefghijklmnopqrstuvwx",
+                "REFRESH_TOKEN=[redacted]",
+            ),
+            ("auth_token=123456789012345678", "auth_token=[redacted]"),
+            ("TOKEN=ABCDEFGHIJKLMNOP", "TOKEN=[redacted]"),
         ] {
             assert_eq!(redact(t), want, "{t}");
         }
