@@ -141,10 +141,16 @@ pub fn proposed_at(brain: &Brain, id: &str) -> Option<i64> {
     })
 }
 
+/// A note by a path that came from a file nobody checked: the path must pass the same rules
+/// every write uses (inside the brain, a note, no way out through a link).
+pub fn note(brain: &Brain, raw: &str) -> Option<Note> {
+    let rel = proposals::note_target(brain, raw, "note").ok()?;
+    proposals::note_at(brain, &rel).ok()
+}
+
 /// The note a proposal's target path names, if it exists and can be read.
 pub fn target_note(brain: &Brain, p: &Proposal) -> Option<Note> {
-    let rel = proposals::note_target(brain, &p.input.target, "target").ok()?;
-    proposals::note_at(brain, &rel).ok()
+    note(brain, &p.input.target)
 }
 
 /// A short name for what a proposal is about: its first heading, else the target note's title,
@@ -167,7 +173,47 @@ pub fn touches_private(brain: &Brain, p: &Proposal) -> bool {
     target_note(brain, p).is_some_and(|n| n.is_private())
         || p.conflicts
             .iter()
-            .any(|c| proposals::note_at(brain, &c.rel_path).is_ok_and(|n| n.is_private()))
+            .any(|c| note(brain, &c.rel_path).is_some_and(|n| n.is_private()))
+}
+
+/// A note found by a search.
+pub struct Found {
+    pub rel_path: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f32,
+    pub private: bool,
+}
+
+/// The CLI's search (the resident process when the model is there, else keywords), for the owner:
+/// private notes included, marked. Inbox files are not notes and are left out.
+pub fn search(brain: &Brain, cache_dir: &Path, text: &str) -> anyhow::Result<Vec<Found>> {
+    use crate::search::{self, Filter, Query, Surface};
+    if crate::index::text::tokenize(text).is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut q = Query::new(text, Filter::default());
+    q.surface = Surface::Private;
+    q.k = 8;
+    q.budget_tokens = crate::config::token_budget(Some(brain));
+    let hits = match crate::cli::through_server(brain, |c| c.search(&brain.path, &q))? {
+        Ok(h) => h,
+        Err(_) => {
+            let index = Index::load_or_build(brain, cache_dir, false, None)?;
+            search::search(&index, &q, None)?
+        }
+    };
+    Ok(hits
+        .into_iter()
+        .filter(|h| !h.rel_path.starts_with("inbox/"))
+        .map(|h| Found {
+            private: note(brain, &h.rel_path).is_some_and(|n| n.is_private()),
+            rel_path: h.rel_path,
+            title: h.title,
+            snippet: h.snippet,
+            score: h.score,
+        })
+        .collect())
 }
 
 #[cfg(test)]

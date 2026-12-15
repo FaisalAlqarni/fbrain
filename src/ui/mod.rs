@@ -6,6 +6,8 @@
 //! only checks are the invisible ones against other websites in the owner's browser (`security`).
 
 mod data;
+mod decide;
+mod diff;
 mod html;
 mod inbox;
 mod prefs;
@@ -15,10 +17,11 @@ mod views;
 use crate::brain::Brain;
 use anyhow::{anyhow, bail, Result};
 use prefs::Theme;
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use views::Screen;
 
 /// What `fbrain ui` was asked to do.
@@ -73,9 +76,48 @@ pub struct State {
     /// fbrain's cache folder: the UI keeps its preferences here (never in the brain) and reads
     /// the index age from it.
     cache_dir: PathBuf,
+    /// What the last few writes did, for the page the browser is sent to next.
+    flashes: Mutex<Flashes>,
+}
+
+/// What a write did: shown once on the page after it.
+#[derive(Debug, Clone)]
+pub struct Flash {
+    /// False when it could not be done.
+    pub ok: bool,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Flashes {
+    next: u64,
+    items: VecDeque<(u64, Flash)>,
 }
 
 impl State {
+    /// Keeps `flash` and returns the number to put in the address (`?done=<n>`).
+    fn put_flash(&self, flash: Flash) -> u64 {
+        let mut f = self.flashes.lock().unwrap_or_else(|e| e.into_inner());
+        f.next += 1;
+        let n = f.next;
+        f.items.push_back((n, flash));
+        while f.items.len() > 32 {
+            f.items.pop_front();
+        }
+        n
+    }
+
+    /// The flash with number `n`, if it is still kept.
+    fn flash(&self, n: u64) -> Option<Flash> {
+        let f = self.flashes.lock().unwrap_or_else(|e| e.into_inner());
+        f.items.iter().find(|(k, _)| *k == n).map(|(_, v)| v.clone())
+    }
+
+    /// The flash a page was sent to with `?done=<n>`.
+    fn flash_of(&self, query: &[(String, String)]) -> Option<Flash> {
+        field(query, "done")?.parse().ok().and_then(|n| self.flash(n))
+    }
+
     /// What a page needs, read fresh for each request.
     fn ctx(&self) -> views::Ctx {
         views::Ctx {
@@ -116,6 +158,7 @@ pub fn run(brain: Brain, opts: Options) -> Result<()> {
         brain,
         port: addr.port(),
         cache_dir: crate::config::cache_dir()?,
+        flashes: Mutex::default(),
     });
     let url = format!("http://127.0.0.1:{}/", state.port);
     println!("fbrain ui: {url}");
@@ -187,12 +230,35 @@ fn handle(state: &State, request: &mut tiny_http::Request) -> Reply {
             method_not_allowed("POST")
         };
     }
+    let query: Vec<(String, String)> = url
+        .split_once('?')
+        .map(|(_, q)| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(id) = path.strip_prefix("/review/") {
+        let Some(id) = html::dec(id) else {
+            return Reply::refuse(404, "Not found", "There is nothing at this address.");
+        };
+        return if reading {
+            decide::show(state, &id, &query)
+        } else if method == Method::Post {
+            decide::post(state, request, &id)
+        } else {
+            method_not_allowed("GET, HEAD, POST")
+        };
+    }
     match Screen::from_path(path) {
         Some(Screen::Inbox) if reading => {
+            let notice = state
+                .flash_of(&query)
+                .map_or(String::new(), |f| decide::notice(&f));
             let body = format!(
                 "{}{}",
                 views::heading("Inbox"),
-                inbox::render(&state.brain, "")
+                inbox::render(&state.brain, &notice)
             );
             Reply::html(
                 200,
@@ -209,10 +275,18 @@ fn method_not_allowed(allow: &str) -> Reply {
     Reply::refuse(405, "Not allowed", "That method is not allowed here.").allow(allow)
 }
 
-/// `POST /settings/theme`: the one write route. It must come from this server's own page.
-fn post_theme(state: &State, request: &mut tiny_http::Request) -> Reply {
+/// The fields of a write. Every write passes through here first: it must come from this
+/// server's own page (`Origin`), be a form, and not be large. The refusal is the reply.
+fn read_form(
+    state: &State,
+    request: &mut tiny_http::Request,
+) -> std::result::Result<Vec<(String, String)>, Reply> {
     if !security::origin_ok(&header_values(request, "Origin"), state.port) {
-        return Reply::refuse(403, "Refused", "The request did not come from this page.");
+        return Err(Reply::refuse(
+            403,
+            "Refused",
+            "The request did not come from this page.",
+        ));
     }
     let is_form = header_values(request, "Content-Type").iter().any(|c| {
         c.split(';').next().is_some_and(|m| {
@@ -221,13 +295,14 @@ fn post_theme(state: &State, request: &mut tiny_http::Request) -> Reply {
         })
     });
     if !is_form {
-        return Reply::refuse(415, "Refused", "Unsupported content type.");
+        return Err(Reply::refuse(415, "Refused", "Unsupported content type."));
     }
+    let too_large = || Reply::refuse(413, "Too large", "The request is too large.");
     if request
         .body_length()
         .is_some_and(|n| n > security::MAX_BODY)
     {
-        return Reply::refuse(413, "Too large", "The request is too large.");
+        return Err(too_large());
     }
     let mut body = Vec::new();
     let limit = security::MAX_BODY as u64 + 1;
@@ -238,11 +313,27 @@ fn post_theme(state: &State, request: &mut tiny_http::Request) -> Reply {
         .is_err()
         || body.len() > security::MAX_BODY
     {
-        return Reply::refuse(413, "Too large", "The request is too large.");
+        return Err(too_large());
     }
-    let theme = url::form_urlencoded::parse(&body)
-        .find(|(k, _)| k == "theme")
-        .and_then(|(_, v)| Theme::parse(&v));
+    Ok(url::form_urlencoded::parse(&body)
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect())
+}
+
+/// The value of field `name` (the first one).
+fn field<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    form.iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+/// `POST /settings/theme`. It must come from this server's own page.
+fn post_theme(state: &State, request: &mut tiny_http::Request) -> Reply {
+    let form = match read_form(state, request) {
+        Ok(f) => f,
+        Err(refusal) => return refusal,
+    };
+    let theme = field(&form, "theme").and_then(Theme::parse);
     let Some(theme) = theme else {
         return Reply::refuse(400, "Refused", "Unknown theme.");
     };

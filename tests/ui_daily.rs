@@ -378,3 +378,461 @@ fn hostile_text_in_a_proposal_is_shown_as_text_in_the_inbox() {
     assert!(b.contains("&lt;img/src=x/onerror=alert(1)&gt;.md"), "{b}");
     assert_inert(&b, "inbox");
 }
+
+// ---------- review ----------
+
+fn git_out(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn head(ui: &Ui) -> String {
+    git_out(&ui.brain, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn sha7(sha: &str) -> &str {
+    &sha[..7]
+}
+
+fn read(ui: &Ui, rel: &str) -> String {
+    fs::read_to_string(ui.brain.join(rel)).unwrap()
+}
+
+fn location(r: &Resp) -> String {
+    assert_eq!(r.status, 303, "{}", r.body);
+    r.headers["location"].clone()
+}
+
+#[test]
+fn the_review_page_shows_the_proposal_and_the_diff_against_the_note() {
+    let ui = start("", &[P1, P2]);
+    let r = get(&ui, &format!("/review/{}", P1.0));
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    assert_no_inline_code(b, "review");
+    // What the proposal says about itself.
+    assert!(b.contains("<code>projects/shop/notes.md</code>"), "{b}");
+    assert!(b.contains("<h1>Shop notes</h1>"));
+    assert!(b.contains("<span class=\"op update\">update</span>"));
+    assert!(b.contains("<b>claude-code</b>") && b.contains("<b>session 1</b>"));
+    assert!(b.contains("Orders now ship on Tuesday."));
+    assert!(b.contains("1 of 2"));
+    // The diff: the note's line numbers, the changed line removed and added, the words marked.
+    assert!(b.contains("class=\"dl del\"") && b.contains("class=\"dl add\""), "{b}");
+    assert!(b.contains("<mark class=\"w\">Monday</mark>"), "{b}");
+    assert!(b.contains("<mark class=\"w\">Tuesday</mark>"), "{b}");
+    assert!(b.contains("<span class=\"m\">-</span>") && b.contains("<span class=\"m\">+</span>"));
+    assert!(b.contains("<span class=\"g\">4</span><span class=\"g\"></span>"), "{b}");
+    assert!(b.contains("<span class=\"g\"></span><span class=\"g\">4</span>"), "{b}");
+    assert!(b.contains("<span class=\"plus\">+1</span>") && b.contains("<span class=\"minus\">-1</span>"), "{b}");
+    // Every decision is a button or a link that works without a script.
+    for needle in [
+        "name=\"decision\" value=\"approve\"",
+        "name=\"decision\" value=\"reject\"",
+        "name=\"decision\" value=\"skip\"",
+        "?mode=edit",
+        "?mode=merge",
+    ] {
+        assert!(b.contains(needle), "{needle}");
+    }
+    for key in ["a", "e", "m", "r", "s", "j"] {
+        assert!(b.contains(&format!("data-key=\"{key}\"")), "{key}");
+    }
+    // The next proposal is preloaded.
+    assert!(b.contains(&format!("<link rel=\"prefetch\" href=\"/review/{}\">", P2.0)));
+    assert!(b.contains("waiting for your signature") || b.contains("not signed"));
+}
+
+#[test]
+fn an_add_shows_the_whole_text_as_added() {
+    let ui = start("", &[P1, P2]);
+    let b = get(&ui, &format!("/review/{}", P2.0)).body;
+    assert!(b.contains("class=\"dl add\""), "{b}");
+    assert!(!b.contains("class=\"dl del\""), "{b}");
+    assert!(b.contains("Clear the cache after deploys."));
+    assert!(b.contains("2 of 2"));
+    assert!(b.contains(&format!("href=\"/review/{}\"", P1.0)));
+    assert!(!b.contains("rel=\"prefetch\""));
+}
+
+#[test]
+fn an_invalidate_says_what_it_does_instead_of_a_diff() {
+    let ui = start("", &[P4]);
+    let b = get(&ui, &format!("/review/{}", P4.0)).body;
+    assert!(b.contains("marks the note invalidated"), "{b}");
+    assert!(!b.contains("class=\"dl "));
+}
+
+#[test]
+fn similar_notes_show_their_scores_and_open_beside_the_proposal() {
+    let ui = start("", &[]);
+    put_proposal(
+        &ui.brain,
+        &P1,
+        "[{path: projects/shop/pinned.md, score: 0.91, protected: true}]",
+    );
+    let b = get(&ui, &format!("/review/{}", P1.0)).body;
+    assert!(b.contains("<code>projects/shop/pinned.md</code><span class=\"score hi\">0.91</span>"), "{b}");
+    assert!(b.contains("tag prot"));
+    let side = get(
+        &ui,
+        &format!("/review/{}?with=projects/shop/pinned.md", P1.0),
+    )
+    .body;
+    assert!(side.contains("id=\"side\""), "{side}");
+    assert!(side.contains("Proposed text") && side.contains("Never ship on Sunday."), "{side}");
+    assert!(side.contains("Orders ship on Tuesday."));
+    // A path that is not a note of this brain is not shown.
+    let bad = get(&ui, &format!("/review/{}?with=../../etc/passwd", P1.0)).body;
+    assert!(bad.contains("cannot be shown") && !bad.contains("root:"));
+}
+
+#[test]
+fn a_note_changed_after_the_proposal_is_flagged_as_stale() {
+    let ui = start("", &[P1]);
+    assert!(!get(&ui, &format!("/review/{}", P1.0)).body.contains("Stale"));
+    std::thread::sleep(Duration::from_millis(50));
+    write(
+        &ui.brain,
+        "projects/shop/notes.md",
+        "---\nstatus: active\n---\n# Shop notes\n\nChanged by hand.\n",
+    );
+    let b = get(&ui, &format!("/review/{}", P1.0)).body;
+    assert!(b.contains("Stale: this note changed after the proposal"), "{b}");
+    // An add of a note that exists now, and an update of one that does not.
+    put_proposal(&ui.brain, &("20261215T150000Z-a", "add", "projects/shop/notes.md", "x", "r", "# A\n"), "[]");
+    put_proposal(&ui.brain, &("20261215T160000Z-b", "update", "projects/shop/none.md", "x", "r", "# B\n"), "[]");
+    assert!(get(&ui, "/review/20261215T150000Z-a").body.contains("exists already"));
+    assert!(get(&ui, "/review/20261215T160000Z-b").body.contains("does not exist"));
+}
+
+#[test]
+fn approving_commits_through_the_same_code_as_the_cli_and_goes_to_the_next_one() {
+    let ui = start("", &[P1, P2]);
+    let before = head(&ui);
+    let r = post(&ui, &format!("/review/{}", P1.0), &[("decision", "approve")]);
+    assert_eq!(location(&r), format!("/review/{}?done=1", P2.0));
+    let after = head(&ui);
+    assert_ne!(before, after);
+    assert_eq!(
+        git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(),
+        format!("fbrain: update projects/shop/notes.md ({})", P1.0)
+    );
+    assert!(read(&ui, "projects/shop/notes.md").contains("Orders ship on Tuesday."));
+    assert!(!ui.brain.join(format!("inbox/{}.md", P1.0)).exists());
+    // The witness line of the next page says what happened, in the CLI's words.
+    let line = format!("approved {} ({})", P1.0, sha7(&after));
+    let next = get(&ui, &location(&r));
+    assert_eq!(next.status, 200);
+    assert!(next.body.contains(&format!("<span class=\"line\">{line}</span>")), "{}", next.body);
+    assert!(next.body.contains("1 of 1"));
+    // The same words as `fbrain review --approve`.
+    let cli = Sandbox::new();
+    let b2 = make_brain(&cli, "", &[P1]);
+    let out = cli
+        .cmd()
+        .arg("--brain")
+        .arg(&b2)
+        .args(["review", P1.0, "--approve", "--yes-i-am-faisal"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(
+        out.trim().split(" (").next().unwrap(),
+        line.split(" (").next().unwrap()
+    );
+    assert!(out.trim().ends_with(')') && out.starts_with("approved "));
+}
+
+#[test]
+fn the_last_decision_returns_to_the_inbox_with_a_line_saying_what_happened() {
+    let ui = start("", &[P2]);
+    let r = post(&ui, &format!("/review/{}", P2.0), &[("decision", "approve")]);
+    let to = location(&r);
+    assert_eq!(to, "/?done=1");
+    let page = get(&ui, &to).body;
+    assert!(page.contains(&format!("approved {} (", P2.0)), "{page}");
+    assert!(page.contains("Nothing is waiting"));
+    assert!(read(&ui, "projects/shop/lessons/cache.md").contains("Clear the cache after deploys."));
+}
+
+#[test]
+fn reject_says_rejected_and_commits_nothing() {
+    let ui = start("", &[P1, P2]);
+    let before = head(&ui);
+    let r = post(&ui, &format!("/review/{}", P1.0), &[("decision", "reject")]);
+    assert_eq!(head(&ui), before);
+    assert!(!ui.brain.join(format!("inbox/{}.md", P1.0)).exists());
+    assert!(read(&ui, "projects/shop/notes.md").contains("Orders ship on Monday."));
+    let page = get(&ui, &location(&r)).body;
+    assert!(page.contains(&format!("<span class=\"line\">rejected {}</span>", P1.0)), "{page}");
+}
+
+#[test]
+fn skip_changes_nothing_and_moves_on() {
+    let ui = start("", &[P1, P2]);
+    let before = head(&ui);
+    let r = post(&ui, &format!("/review/{}", P1.0), &[("decision", "skip")]);
+    assert!(location(&r).starts_with(&format!("/review/{}?done=", P2.0)));
+    assert_eq!(head(&ui), before);
+    assert!(ui.brain.join(format!("inbox/{}.md", P1.0)).exists());
+    // Skipping the last one goes back to the inbox.
+    let r = post(&ui, &format!("/review/{}", P2.0), &[("decision", "skip")]);
+    assert!(location(&r).starts_with("/?done="));
+}
+
+#[test]
+fn edit_then_approve_writes_the_edited_text() {
+    let ui = start("", &[P1, P2]);
+    let page = get(&ui, &format!("/review/{}?mode=edit", P2.0)).body;
+    assert!(page.contains("<textarea id=\"body\" name=\"body\""), "{page}");
+    assert!(page.contains("Clear the cache after deploys."));
+    let r = post(
+        &ui,
+        &format!("/review/{}", P2.0),
+        &[
+            ("decision", "edit"),
+            ("body", "# Cache lesson\r\n\r\nClear the cache before deploys.\r\n"),
+        ],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let note = read(&ui, "projects/shop/lessons/cache.md");
+    assert!(note.contains("Clear the cache before deploys."), "{note}");
+    assert!(!note.contains("after deploys") && !note.contains('\r'), "{note}");
+    assert_eq!(
+        git_out(&ui.brain, &["log", "-1", "--format=%s"]).trim(),
+        format!("fbrain: add projects/shop/lessons/cache.md ({})", P2.0)
+    );
+}
+
+#[test]
+fn merge_into_picks_a_note_by_search_and_merges_there() {
+    let ui = start("", &[P2]);
+    // Without a note picked, nothing happens.
+    assert_eq!(post(&ui, &format!("/review/{}", P2.0), &[("decision", "merge")]).status, 400);
+    let page = get(&ui, &format!("/review/{}?mode=merge&q=tea", P2.0)).body;
+    assert!(page.contains("name=\"rel_path\" value=\"projects/shop/notes.md\""), "{page}");
+    assert!(page.contains("Merge into this note"));
+    let r = post(
+        &ui,
+        &format!("/review/{}", P2.0),
+        &[("decision", "merge"), ("rel_path", "projects/shop/notes.md")],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    let note = read(&ui, "projects/shop/notes.md");
+    assert!(note.contains("Clear the cache after deploys."), "{note}");
+    assert!(note.contains("The shop sells tea."));
+    assert!(!ui.brain.join("projects/shop/lessons/cache.md").exists());
+    let sha = head(&ui);
+    let page = get(&ui, &location(&r)).body;
+    assert!(
+        page.contains(&format!("merged {} into projects/shop/notes.md ({})", P2.0, sha7(&sha))),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_protected_note_needs_its_name_typed_before_it_changes() {
+    let ui = start("", &[]);
+    let p: Prop = (
+        "20261215T100000Z-pinned",
+        "update",
+        "projects/shop/pinned.md",
+        "codex",
+        "r",
+        "# Pinned rules\n\nShip on Sunday.\n",
+    );
+    put_proposal(&ui.brain, &p, "[]");
+    let path = format!("/review/{}", p.0);
+    let before = head(&ui);
+    let page = get(&ui, &path).body;
+    assert!(page.contains("This note is protected"), "{page}");
+    // Approve alone does not go through: the page asks for the path.
+    let r = post(&ui, &path, &[("decision", "approve")]);
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("protected note <code>projects/shop/pinned.md</code>"), "{}", r.body);
+    assert!(r.body.contains("name=\"confirm\"") && r.body.contains("Approve anyway"));
+    assert_eq!(head(&ui), before);
+    assert!(read(&ui, "projects/shop/pinned.md").contains("Never ship on Sunday."));
+    // A wrong name is refused and says so.
+    let r = post(&ui, &path, &[("decision", "approve"), ("confirm", "projects/shop/other.md")]);
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("not the path of the protected note"), "{}", r.body);
+    assert_eq!(head(&ui), before);
+    // Edit and merge carry their text through the question.
+    let r = post(&ui, &path, &[("decision", "edit"), ("body", "# Pinned rules\n\nEdited.\n")]);
+    assert!(r.body.contains("<textarea name=\"body\" hidden>") && r.body.contains("Edited."), "{}", r.body);
+    // The right name goes through.
+    let r = post(
+        &ui,
+        &path,
+        &[("decision", "edit"), ("body", "# Pinned rules\n\nEdited.\n"), ("confirm", "projects/shop/pinned.md")],
+    );
+    assert_eq!(r.status, 303, "{}", r.body);
+    assert!(read(&ui, "projects/shop/pinned.md").contains("Edited."));
+    assert_ne!(head(&ui), before);
+}
+
+#[test]
+fn an_unreadable_file_can_be_rejected_and_nothing_else() {
+    let ui = start("", &[P1]);
+    write(&ui.brain, "inbox/20261215T090000Z-broken.md", "no frontmatter\n");
+    let page = get(&ui, "/review/20261215T090000Z-broken").body;
+    assert!(page.contains("fbrain cannot read this file as a proposal"), "{page}");
+    assert!(page.contains("value=\"reject\"") && !page.contains("value=\"approve\""));
+    let r = post(&ui, "/review/20261215T090000Z-broken", &[("decision", "approve")]);
+    assert!(r.status >= 400);
+    assert!(ui.brain.join("inbox/20261215T090000Z-broken.md").exists());
+    let r = post(&ui, "/review/20261215T090000Z-broken", &[("decision", "reject")]);
+    assert_eq!(r.status, 303);
+    assert!(!ui.brain.join("inbox/20261215T090000Z-broken.md").exists());
+}
+
+#[test]
+fn a_decision_that_fails_shows_why_and_keeps_the_proposal() {
+    let ui = start("", &[]);
+    // An add of a note that exists already is refused by the review code.
+    let p: Prop = ("20261215T100000Z-dup", "add", "projects/shop/notes.md", "x", "r", "# New\n");
+    put_proposal(&ui.brain, &p, "[]");
+    let r = post(&ui, &format!("/review/{}", p.0), &[("decision", "approve")]);
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert!(r.body.contains("Not done: ") && r.body.contains("target exists"), "{}", r.body);
+    assert!(ui.brain.join(format!("inbox/{}.md", p.0)).exists());
+    // A proposal that is not in the inbox is not found.
+    assert_eq!(post(&ui, "/review/nothing", &[("decision", "reject")]).status, 404);
+    assert_eq!(get(&ui, "/review/nothing").status, 404);
+    assert_eq!(post(&ui, &format!("/review/{}", p.0), &[("decision", "bogus")]).status, 400);
+}
+
+#[test]
+fn a_write_to_a_review_route_needs_our_own_origin() {
+    let ui = start("", &[P1]);
+    let path = format!("/review/{}", P1.0);
+    let before = head(&ui);
+    for from in [
+        None,
+        Some(("Origin", "http://evil.example".to_string())),
+        Some(("Origin", "null".to_string())),
+        Some(("Origin", format!("http://127.0.0.1:{}", ui.port.wrapping_add(1)))),
+    ] {
+        for decision in ["approve", "reject", "skip", "edit", "merge"] {
+            let r = post_from(
+                &ui,
+                &path,
+                &[
+                    ("decision", decision),
+                    ("body", "x"),
+                    ("rel_path", "projects/shop/notes.md"),
+                ],
+                from.clone(),
+            );
+            assert_eq!(r.status, 403, "{decision} {from:?}");
+        }
+    }
+    assert_eq!(head(&ui), before);
+    assert!(ui.brain.join(format!("inbox/{}.md", P1.0)).exists());
+    assert!(read(&ui, "projects/shop/notes.md").contains("Monday"));
+    // Not a form.
+    let r = raw(
+        &ui,
+        "POST",
+        &path,
+        &[host(&ui), origin(&ui), ("Content-Type", "text/plain".into())],
+        b"decision=reject",
+    );
+    assert_eq!(r.status, 415);
+    // Only GET, HEAD and POST.
+    let r = raw(&ui, "DELETE", &path, &[host(&ui), origin(&ui)], b"");
+    assert_eq!(r.status, 405);
+}
+
+#[test]
+fn hostile_text_is_shown_as_text_on_every_review_page() {
+    let hostile = "</textarea><script>alert(1)</script><b>boom</b>\"'";
+    let ui = start("", &[]);
+    let id = "20261215T100000Z-x";
+    put_proposal(
+        &ui.brain,
+        &(
+            id,
+            "update",
+            "projects/shop/notes.md",
+            "<b>boom</b>\"><img/src=x/onerror=alert(1)>",
+            "<script>alert(1)</script>",
+            &format!("# {hostile}\n\n{hostile}\n<iframe src=x>\n"),
+        ),
+        "[{path: \"a\\\"><img/src=x/onerror=alert(1)>.md\", score: 0.9, protected: false}, {path: projects/shop/notes.md, score: 0.8, protected: false}]",
+    );
+    // A second proposal whose target path is hostile.
+    put_proposal(
+        &ui.brain,
+        &(
+            "20261215T110000Z-y",
+            "add",
+            "a\"><script>alert(1)</script>.md",
+            "<b>boom</b>",
+            "r",
+            "body\n",
+        ),
+        "[]",
+    );
+    let q = pct(hostile);
+    let w = pct("projects/shop/notes.md");
+    for (path, what) in [
+        (format!("/review/{id}"), "review"),
+        (format!("/review/{id}?mode=edit"), "edit"),
+        (format!("/review/{id}?mode=merge"), "merge"),
+        (format!("/review/{id}?mode=merge&q={q}"), "merge search"),
+        (format!("/review/{id}?with={w}"), "side by side"),
+        (format!("/review/{id}?with={q}"), "side by side, bad path"),
+        ("/review/20261215T110000Z-y".to_string(), "hostile target"),
+        ("/".to_string(), "inbox"),
+    ] {
+        let r = get(&ui, &path);
+        assert_eq!(r.status, 200, "{what}");
+        assert_inert(&r.body, what);
+    }
+    let b = get(&ui, &format!("/review/{id}")).body;
+    assert!(b.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{b}");
+    // Errors and the protected question carry the same care.
+    let r = post(&ui, &format!("/review/{id}"), &[("decision", "merge"), ("rel_path", hostile)]);
+    assert_inert(&r.body, "failed merge");
+    // An edit that is refused (the note exists) gives the owner's text back, escaped.
+    let dup: Prop = (
+        "20261215T120000Z-dup",
+        "add",
+        "projects/shop/notes.md",
+        "x",
+        "r",
+        "# New\n",
+    );
+    put_proposal(&ui.brain, &dup, "[]");
+    let r = post(&ui, &format!("/review/{}", dup.0), &[("decision", "edit"), ("body", hostile)]);
+    assert_eq!(r.status, 422, "{}", r.body);
+    assert_inert(&r.body, "failed edit");
+    assert!(r.body.contains("&lt;/textarea&gt;&lt;script&gt;"), "{}", r.body);
+}
+
+#[test]
+fn the_keyboard_script_is_one_external_file() {
+    let ui = start("", &[P1]);
+    let b = get(&ui, &format!("/review/{}", P1.0)).body;
+    assert_eq!(b.matches("<script").count(), 1);
+    assert!(b.contains("<script src=\"/assets/app.js\" defer></script>"));
+    let js = get(&ui, "/assets/app.js").body;
+    for key in ["data-key", "keydown", "\"?\""] {
+        assert!(js.contains(key), "{key}");
+    }
+}

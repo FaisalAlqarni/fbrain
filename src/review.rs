@@ -140,13 +140,20 @@ pub(crate) fn split_head(text: &str) -> (&str, &str) {
 
 /// A proposal body without a BOM or a leading frontmatter block: the proposal cannot set flags.
 fn clean_body(body: &str) -> String {
+    let (text, dropped) = applied_body(body);
+    if dropped {
+        eprintln!("warning: dropped the frontmatter block at the top of the proposal body");
+    }
+    text
+}
+
+/// The text a proposal body becomes in the note, and whether a frontmatter block was dropped to
+/// get it. Prints nothing: the web page shows the same text the decision will write.
+pub(crate) fn applied_body(body: &str) -> (String, bool) {
     let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     match split_frontmatter(body) {
-        (Some(_), rest) => {
-            eprintln!("warning: dropped the frontmatter block at the top of the proposal body");
-            rest
-        }
-        (None, rest) => rest,
+        (Some(_), rest) => (rest, true),
+        (None, rest) => (rest, false),
     }
 }
 
@@ -171,9 +178,9 @@ fn brief_project(target: &str) -> Option<&str> {
 }
 
 /// A `.fbrain.toml` edit: the text read when planning, and the new text.
-struct ConfigChange {
-    before: Option<String>,
-    after: String,
+pub(crate) struct ConfigChange {
+    pub(crate) before: Option<String>,
+    pub(crate) after: String,
 }
 
 /// The edit that maps the repo named by a BRIEF proposal's `map_repo` to the project of its
@@ -181,7 +188,7 @@ struct ConfigChange {
 /// there. The key comes from an untrusted file: it must name an existing directory, it is stored
 /// canonical, and it may not be the root, the home folder, the brain or a folder holding the
 /// brain. A project that already maps other repos is not extended.
-fn map_repo_config(brain: &Brain, p: &Proposal, target: &str) -> Result<Option<ConfigChange>> {
+pub(crate) fn map_repo_config(brain: &Brain, p: &Proposal, target: &str) -> Result<Option<ConfigChange>> {
     let Some((_, value)) = p.input.extra.iter().find(|(k, _)| k == "map_repo") else {
         return Ok(None);
     };
@@ -1255,7 +1262,7 @@ pub fn interactive(brain: &Brain) -> Result<()> {
     Ok(())
 }
 
-fn forced(d: Decision) -> Decision {
+pub(crate) fn forced(d: Decision) -> Decision {
     match d {
         Decision::Approve { .. } => Decision::Approve { force: true },
         Decision::EditThenApprove { body, .. } => Decision::EditThenApprove { body, force: true },
