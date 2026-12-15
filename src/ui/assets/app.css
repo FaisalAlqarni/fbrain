@@ -480,6 +480,36 @@ section h3 { margin: 16px 0 4px; font-size: 13.5px; }
 .issues li { overflow-wrap: anywhere; }
 .issues code { font-size: 12px; }
 
+/* Stats */
+.chart { max-width: 100%; height: auto; display: block; margin: 8px 0; }
+.bar { fill: var(--muted); }
+.bar.add, .bar.active { fill: var(--op-add); }
+.bar.update { fill: var(--op-update); }
+.bar.supersede, .bar.superseded { fill: var(--op-sup); }
+.bar.invalidate, .bar.invalidated { fill: var(--op-inv); }
+.bar.stale, .bar.expired, .bar.unreadable { fill: var(--warn); }
+.axis { stroke: var(--line); stroke-width: 1; }
+.chart .val { fill: var(--ink); font-size: 11px; font-weight: 600; }
+.chart .lab { fill: var(--muted); font-size: 11px; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; list-style: none; margin: 4px 0 8px; padding: 0; font-size: 13px; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; background: var(--muted); }
+.sw.add { background: var(--op-add); }
+.sw.update { background: var(--op-update); }
+.sw.supersede { background: var(--op-sup); }
+.sw.invalidate { background: var(--op-inv); }
+.bars, .facts-table { border-collapse: collapse; width: 100%; max-width: 760px; font-size: 13.5px; }
+.bars th, .bars td, .facts-table th, .facts-table td { text-align: left; padding: 5px 12px 5px 0; vertical-align: middle; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.bars th { font-weight: 500; width: 40%; }
+.barcell { width: 45%; }
+.hbar { display: block; width: 100%; height: 10px; background: var(--chip); border-radius: 3px; }
+.bars .num, .facts-table td { font-variant-numeric: tabular-nums; }
+.bars .num { text-align: right; width: 3em; padding-right: 0; }
+.facts-table th { font-weight: 500; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 32px; }
+.top { margin: 0; padding-left: 20px; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.top code { font-size: 12px; }
+section h2 .n { margin-left: 6px; }
+
 /* Below 980px the rail becomes a top bar. */
 @media (max-width: 980px) {
   .app { grid-template-columns: 1fr; min-height: 0; }

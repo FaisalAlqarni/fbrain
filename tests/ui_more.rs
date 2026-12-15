@@ -3,7 +3,7 @@
 mod common;
 mod ui_support;
 
-use common::{commit_all, Sandbox};
+use common::{commit_all, git, Sandbox};
 use ui_support::*;
 
 const NOTES: &str = "projects/shop/notes.md";
@@ -698,4 +698,335 @@ fn health_escapes_hostile_note_names_and_findings() {
     assert!(r.body.contains("&lt;img-src=x&gt;.md"), "{}", r.body);
     let r = post(&ui, "/health/fix", &[]);
     assert_inert(&get(&ui, &location(&r)).body, "after the fix");
+}
+
+// ---------- stats ----------
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// `yyyymmddThhmmssZ` of a time, as a proposal id starts.
+fn stamp(secs: i64) -> String {
+    let z = secs.div_euclid(86400) + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let s = secs.rem_euclid(86400);
+    format!(
+        "{y:04}{m:02}{d:02}T{:02}{:02}{:02}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
+}
+
+fn date(secs: i64) -> String {
+    let s = stamp(secs);
+    format!("{}-{}-{}", &s[0..4], &s[4..6], &s[6..8])
+}
+
+/// A commit of everything changed, dated `at`.
+fn commit_at(dir: &std::path::Path, msg: &str, at: i64) {
+    git(dir, &["add", "-A"]);
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["commit", "-q", "--allow-empty", "-m", msg])
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .env("GIT_AUTHOR_DATE", format!("@{at} +0000"))
+        .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn proposal_file(_id: &str, op: &str, target: &str, by: &str) -> String {
+    format!("---\nop: {op}\ntarget: {target}\nproposed_by: {by}\nsource: s\nrationale: r\nconflicts: []\nconflicts_protected: false\n---\nbody\n")
+}
+
+/// A brain with a known history. Times are relative to now, so the numbers hold on any day.
+fn stats_ui(by_hostile: Option<&str>) -> (Ui, i64) {
+    let t = now();
+    let (d1, d2) = (t - 2 * 86400, t - 86400);
+    let sb = Sandbox::new();
+    let b = sb.root.join("brain");
+    write(&b, ".fbrain.toml", "name = \"stats\"\n");
+    let big = "word ".repeat(3000);
+    write(
+        &b,
+        "projects/old.md",
+        &note("status: superseded\n", "# Old\n\nx\n"),
+    );
+    write(
+        &b,
+        "projects/bad.md",
+        &note("status: invalidated\n", "# Bad\n\nx\n"),
+    );
+    write(
+        &b,
+        "projects/expired.md",
+        &note("status: active\nvalid_to: 2020-01-01\n", "# Expired\n\nx\n"),
+    );
+    write(
+        &b,
+        "projects/big.md",
+        &note("status: active\n", &format!("# Big\n\n{big}\n")),
+    );
+    git(&b, &["init", "-q"]);
+    commit_at(&b, "init", t - 10 * 86400);
+    let proposer = |p: &str| by_hostile.unwrap_or(p).to_string();
+    // add by claude-code, then an update by codex, two days ago; waits of 1 h and 2 h.
+    let id1 = format!("{}-a", stamp(d1 - 3600));
+    write(
+        &b,
+        "projects/a.md",
+        &note(
+            &format!("status: active\nproposed_by: {}\n", proposer("claude-code")),
+            "# A\n\nfirst\n",
+        ),
+    );
+    commit_at(&b, &format!("fbrain: add projects/a.md ({id1})"), d1);
+    let id2 = format!("{}-a2", stamp(d1 - 7200));
+    write(
+        &b,
+        "projects/a.md",
+        &note("status: active\nproposed_by: codex\n", "# A\n\nsecond\n"),
+    );
+    commit_at(&b, &format!("fbrain: update projects/a.md ({id2})"), d1);
+    // An auto-approval by codex yesterday (30 min), and a merge by claude-code (4 h).
+    let id3 = format!("{}-b", stamp(d2 - 1800));
+    write(
+        &b,
+        &format!("inbox/{id3}.md"),
+        &proposal_file(&id3, "add", "projects/b.md", "codex"),
+    );
+    commit_at(&b, &format!("fbrain: propose {id3}"), d2 - 60);
+    std::fs::remove_file(b.join(format!("inbox/{id3}.md"))).unwrap();
+    write(
+        &b,
+        "projects/b.md",
+        &note("status: active\nproposed_by: codex\n", "# B\n\nauto\n"),
+    );
+    commit_at(&b, &format!("fbrain: add projects/b.md ({id3})\n\nfbrain-auto: rules=enabled,path; model=none\nfbrain-proposer: codex"), d2);
+    let id4 = format!("{}-m", stamp(d2 - 14400));
+    write(
+        &b,
+        "projects/a.md",
+        &note(
+            &format!("status: active\nproposed_by: {}\n", proposer("claude-code")),
+            "# A\n\nsecond\nmerged\n",
+        ),
+    );
+    commit_at(&b, &format!("fbrain: merge projects/a.md ({id4})"), d2);
+    // A rejection of a committed proposal by opencode (10 min).
+    let id5 = format!("{}-c", stamp(d2 - 600));
+    write(
+        &b,
+        &format!("inbox/{id5}.md"),
+        &proposal_file(&id5, "add", "projects/c.md", "opencode"),
+    );
+    commit_at(&b, &format!("fbrain: propose {id5}"), d2 - 700);
+    std::fs::remove_file(b.join(format!("inbox/{id5}.md"))).unwrap();
+    commit_at(&b, &format!("fbrain: reject projects/c.md ({id5})"), d2);
+    // An auto-approval that was undone: not a decision any more.
+    let id6 = format!("{}-u", stamp(d2 - 900));
+    write(
+        &b,
+        &format!("inbox/{id6}.md"),
+        &proposal_file(&id6, "add", "projects/u.md", "codex"),
+    );
+    commit_at(&b, &format!("fbrain: propose {id6}"), d2 - 800);
+    std::fs::remove_file(b.join(format!("inbox/{id6}.md"))).unwrap();
+    write(
+        &b,
+        "projects/u.md",
+        &note("status: active\nproposed_by: codex\n", "# U\n\nx\n"),
+    );
+    commit_at(&b, &format!("fbrain: add projects/u.md ({id6})\n\nfbrain-auto: rules=x; model=none\nfbrain-proposer: codex"), d2 + 10);
+    std::fs::remove_file(b.join("projects/u.md")).unwrap();
+    write(
+        &b,
+        &format!("inbox/{id6}.md"),
+        &proposal_file(&id6, "add", "projects/u.md", "codex"),
+    );
+    commit_at(&b, &format!("undo {id6}\n\nfbrain-undo: abc"), d2 + 20);
+    std::fs::remove_file(b.join(format!("inbox/{id6}.md"))).unwrap();
+    // Two proposals waiting now, not in git.
+    let w1 = format!("{}-w1", stamp(t - 3 * 3600));
+    let w2 = format!("{}-w2", stamp(t - 3600));
+    write(
+        &b,
+        &format!("inbox/{w1}.md"),
+        &proposal_file(&w1, "add", "projects/w1.md", &proposer("codex")),
+    );
+    write(
+        &b,
+        &format!("inbox/{w2}.md"),
+        &proposal_file(&w2, "update", "projects/a.md", &proposer("claude-code")),
+    );
+    (start_with(sb, b), t)
+}
+
+#[test]
+fn stats_counts_decisions_proposers_waits_and_notes_from_a_known_history() {
+    let (ui, t) = stats_ui(None);
+    let r = get(&ui, "/stats");
+    assert_eq!(r.status, 200);
+    let b = &r.body;
+    assert_no_inline_code(b, "/stats");
+    // Decisions: 3 by you (add, update, merge), 1 auto, 1 rejected; the undone auto is not counted.
+    assert!(
+        b.contains("<th scope=\"row\">Approved by you</th><td>3</td><td>60%</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Approved automatically</th><td>1</td><td>20%</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Rejected</th><td>1</td><td>20%</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Auto-approvals undone</th><td>1</td>"),
+        "{b}"
+    );
+    assert!(b.contains("Shares are of the 5 decisions"), "{b}");
+    // The chart: a bar per kind and day, drawn on the server, no script.
+    assert!(
+        b.contains("<svg class=\"chart\"") && b.contains("role=\"img\""),
+        "{b}"
+    );
+    let (d1, d2) = (date(t - 2 * 86400), date(t - 86400));
+    for (day, kind) in [(&d1, "add"), (&d1, "update"), (&d2, "add"), (&d2, "merge")] {
+        assert!(
+            b.contains(&format!("<title>{day} {kind}: 1</title>")),
+            "{day} {kind}: {b}"
+        );
+    }
+    assert!(
+        b.contains("<li><span class=\"sw add\" aria-hidden=\"true\"></span>add <b>2</b></li>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<li><span class=\"sw merge\"") || b.contains("merge <b>1</b>"),
+        "{b}"
+    );
+    // By proposer, decided and waiting together.
+    assert!(
+        b.contains("claude-code <span class=\"sub\">2 decided, 1 waiting</span>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("codex <span class=\"sub\">2 decided, 1 waiting</span>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("opencode <span class=\"sub\">1 decided, 0 waiting</span>"),
+        "{b}"
+    );
+    // Waiting: two now (oldest 3 h), median wait before a decision 1 h, longest 4 h.
+    assert!(
+        b.contains("<th scope=\"row\">Waiting now</th><td>2</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Oldest waiting</th><td>3 h</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Median wait before a decision</th><td>1 h</td>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("<th scope=\"row\">Longest wait before a decision</th><td>4 h</td>"),
+        "{b}"
+    );
+    // Notes by status, the largest and the stalest.
+    assert!(
+        b.contains("<h2 id=\"notes-h\">Notes <span class=\"n\">6</span>"),
+        "{b}"
+    );
+    assert!(
+        b.contains("href=\"/notes?status=superseded\">superseded</a></th>")
+            && b.contains("href=\"/notes?status=expired\">expired</a>"),
+        "{b}"
+    );
+    let largest = &b[b.find("<h3>Largest</h3>").unwrap()..b.find("<h3>Stalest</h3>").unwrap()];
+    assert!(
+        largest.find("projects/big.md").unwrap()
+            < largest.find("projects/a.md").unwrap_or(usize::MAX),
+        "{largest}"
+    );
+    let stalest = &b[b.find("<h3>Stalest</h3>").unwrap()..];
+    let first = stalest.find("projects/bad.md").unwrap();
+    assert!(
+        first < stalest.find("projects/expired.md").unwrap() && stalest.contains("10 d ago"),
+        "{stalest}"
+    );
+}
+
+#[test]
+fn stats_of_a_brain_outside_git_still_shows_the_inbox_and_the_notes() {
+    let sb = Sandbox::new();
+    let b = sb.root.join("brain");
+    write(&b, ".fbrain.toml", "name = \"nogit\"\n");
+    write(&b, "a.md", "# A\n\nx\n");
+    write(
+        &b,
+        "inbox/20261215T100000Z-x.md",
+        &proposal_file("20261215T100000Z-x", "add", "n.md", "codex"),
+    );
+    let ui = start_with(sb, b);
+    let r = get(&ui, "/stats");
+    assert_eq!(r.status, 200);
+    assert!(r.body.contains("not in git"), "{}", r.body);
+    assert!(
+        r.body
+            .contains("<th scope=\"row\">Waiting now</th><td>1</td>"),
+        "{}",
+        r.body
+    );
+    assert!(r.body.contains("Shares are of the 0 decisions"));
+}
+
+#[test]
+fn stats_escapes_hostile_proposers() {
+    let hostile = "<script>alert(1)</script><b>boom</b>";
+    let (ui, _) = stats_ui(Some(hostile));
+    let r = get(&ui, "/stats");
+    assert_eq!(r.status, 200);
+    assert!(
+        r.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{}",
+        r.body
+    );
+    assert_inert(&r.body, "/stats");
+}
+
+#[test]
+fn stats_has_no_write_route() {
+    let (ui, _) = stats_ui(None);
+    assert_eq!(
+        raw(&ui, "POST", "/stats", &[host(&ui), origin(&ui)], b"x=1").status,
+        405
+    );
 }
