@@ -97,6 +97,158 @@ pub fn lint_allows(brain: &crate::brain::Brain, rule: &str, rel_path: &str) -> b
         .any(|a| a.rule == rule && a.path == rel_path)
 }
 
+/// Whether the model check of automatic approval may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ModelCheck {
+    /// Ask the `[llm]` model when the user config has one.
+    #[serde(rename = "if-configured")]
+    IfConfigured,
+    #[serde(rename = "off")]
+    Off,
+}
+
+/// `[auto_approve]` in `.fbrain.toml`: the narrow proposals fbrain may approve itself. Absent
+/// means off. A bad value is an error when the brain is opened, never a silent default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawAutoApprove")]
+pub struct AutoApprove {
+    pub enabled: bool,
+    /// Only `add` and `update` are accepted.
+    pub ops: Vec<crate::proposals::Op>,
+    /// Globs over note paths: `*` within a folder or file name, `**` across folders.
+    pub paths: Vec<String>,
+    pub max_conflict_score: f32,
+    pub max_bytes: usize,
+    pub undo_days: u32,
+    pub model_check: ModelCheck,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAutoApprove {
+    #[serde(default)]
+    enabled: bool,
+    ops: Option<Vec<String>>,
+    paths: Option<Vec<String>>,
+    max_conflict_score: Option<f32>,
+    max_bytes: Option<usize>,
+    undo_days: Option<u32>,
+    model_check: Option<String>,
+}
+
+impl Default for AutoApprove {
+    fn default() -> Self {
+        AutoApprove {
+            enabled: false,
+            ops: vec![crate::proposals::Op::Add, crate::proposals::Op::Update],
+            paths: vec![
+                "projects/*/work-log/**".into(),
+                "projects/*/lessons/**".into(),
+            ],
+            max_conflict_score: 0.75,
+            max_bytes: 8000,
+            undo_days: 7,
+            model_check: ModelCheck::IfConfigured,
+        }
+    }
+}
+
+/// A glob a note path can be matched against: no empty or absolute pattern, no `..` or `\`, and
+/// `**` only as a whole folder name.
+fn valid_glob(p: &str) -> bool {
+    !p.is_empty()
+        && !p.starts_with('/')
+        && !p.contains('\\')
+        && p.split('/')
+            .all(|s| !s.is_empty() && s != ".." && (s == "**" || !s.contains("**")))
+}
+
+impl TryFrom<RawAutoApprove> for AutoApprove {
+    type Error = String;
+
+    fn try_from(raw: RawAutoApprove) -> Result<Self, String> {
+        use crate::proposals::Op;
+        let d = AutoApprove::default();
+        let ops = match raw.ops {
+            None => d.ops,
+            Some(list) => {
+                let mut ops = Vec::new();
+                for o in list {
+                    let op = match o.as_str() {
+                        "add" => Op::Add,
+                        "update" => Op::Update,
+                        "invalidate" | "supersede" => {
+                            return Err(format!(
+                                "ops: {o} is never approved automatically; use add or update"
+                            ))
+                        }
+                        _ => return Err("ops: use add or update".into()),
+                    };
+                    if !ops.contains(&op) {
+                        ops.push(op);
+                    }
+                }
+                if ops.is_empty() {
+                    return Err("ops must not be empty".into());
+                }
+                ops
+            }
+        };
+        let paths = match raw.paths {
+            None => d.paths,
+            Some(p) if p.is_empty() => return Err("paths must not be empty".into()),
+            Some(p) => {
+                if let Some(bad) = p.iter().find(|g| !valid_glob(g)) {
+                    return Err(format!(
+                        "paths: {bad:?} is not a note path pattern (use *, ** and /)"
+                    ));
+                }
+                p
+            }
+        };
+        let max_conflict_score = raw.max_conflict_score.unwrap_or(d.max_conflict_score);
+        if !(0.0..=1.0).contains(&max_conflict_score) {
+            return Err("max_conflict_score must be between 0 and 1".into());
+        }
+        let max_bytes = raw.max_bytes.unwrap_or(d.max_bytes);
+        if max_bytes == 0 {
+            return Err("max_bytes must be at least 1".into());
+        }
+        let undo_days = raw.undo_days.unwrap_or(d.undo_days);
+        if !(1..=365).contains(&undo_days) {
+            return Err("undo_days must be between 1 and 365".into());
+        }
+        let model_check = match raw.model_check.as_deref() {
+            None | Some("if-configured") => ModelCheck::IfConfigured,
+            Some("off") => ModelCheck::Off,
+            Some(_) => return Err("model_check: use \"if-configured\" or \"off\"".into()),
+        };
+        Ok(AutoApprove {
+            enabled: raw.enabled,
+            ops,
+            paths,
+            max_conflict_score,
+            max_bytes,
+            undo_days,
+            model_check,
+        })
+    }
+}
+
+/// The brain's `[auto_approve]` when it is present and enabled.
+pub fn auto_approve(brain: &crate::brain::Brain) -> Option<&AutoApprove> {
+    brain.config.auto_approve.as_ref().filter(|a| a.enabled)
+}
+
+/// Days a change stays undoable: `[auto_approve] undo_days`, else 7, also when auto is off.
+pub fn undo_days(brain: &crate::brain::Brain) -> u32 {
+    brain
+        .config
+        .auto_approve
+        .as_ref()
+        .map_or(AutoApprove::default().undo_days, |a| a.undo_days)
+}
+
 /// `[projects.<name>] repos = [...]` in `.fbrain.toml`, in file order.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectMap(pub Vec<(String, Vec<String>)>);
@@ -500,6 +652,87 @@ mod tests {
         let c: UserConfig = toml::from_str("").unwrap();
         assert_eq!(c.serve_idle_minutes, None);
         assert!(!toml::to_string(&c).unwrap().contains("serve_idle"));
+    }
+
+    fn auto(toml_text: &str) -> Result<crate::brain::BrainConfig, String> {
+        toml::from_str(toml_text).map_err(|e: toml::de::Error| e.message().to_string())
+    }
+
+    #[test]
+    fn a_brain_without_auto_approve_has_it_off() {
+        let c = auto("name = \"t\"\n").unwrap();
+        assert!(c.auto_approve.is_none());
+        assert!(!toml::to_string(&c).unwrap().contains("auto_approve"));
+    }
+
+    #[test]
+    fn an_empty_auto_approve_table_is_off_with_the_documented_defaults() {
+        let c = auto("[auto_approve]\n").unwrap().auto_approve.unwrap();
+        assert_eq!(c, AutoApprove::default());
+        assert!(!c.enabled);
+        assert_eq!(c.max_conflict_score, 0.75);
+        assert_eq!(c.max_bytes, 8000);
+        assert_eq!(c.undo_days, 7);
+        assert_eq!(c.model_check, ModelCheck::IfConfigured);
+    }
+
+    #[test]
+    fn every_auto_approve_key_is_read() {
+        let c = auto(
+            "[auto_approve]\nenabled = true\nops = [\"add\"]\npaths = [\"a/**\", \"b/*.md\"]\n\
+             max_conflict_score = 0.5\nmax_bytes = 100\nundo_days = 3\nmodel_check = \"off\"\n",
+        )
+        .unwrap()
+        .auto_approve
+        .unwrap();
+        assert!(c.enabled);
+        assert_eq!(c.ops, vec![crate::proposals::Op::Add]);
+        assert_eq!(c.paths, vec!["a/**", "b/*.md"]);
+        assert_eq!(
+            (
+                c.max_conflict_score,
+                c.max_bytes,
+                c.undo_days,
+                c.model_check
+            ),
+            (0.5, 100, 3, ModelCheck::Off)
+        );
+    }
+
+    #[test]
+    fn invalidate_and_supersede_are_refused_in_ops() {
+        for op in ["invalidate", "supersede"] {
+            let e = auto(&format!("[auto_approve]\nops = [\"add\", \"{op}\"]\n")).unwrap_err();
+            assert!(
+                e.contains(&format!("{op} is never approved automatically")),
+                "{e}"
+            );
+        }
+        let e = auto("[auto_approve]\nops = [\"delete\"]\n").unwrap_err();
+        assert!(e.contains("use add or update"), "{e}");
+    }
+
+    #[test]
+    fn unknown_keys_and_invalid_values_are_errors() {
+        for bad in [
+            "color = 1",
+            "ops = []",
+            "paths = []",
+            "paths = [\"\"]",
+            "paths = [\"/abs/**\"]",
+            "paths = [\"a/../b\"]",
+            "paths = [\"a\\\\b\"]",
+            "paths = [\"a**b\"]",
+            "max_conflict_score = 1.5",
+            "max_conflict_score = -0.1",
+            "max_bytes = 0",
+            "undo_days = 0",
+            "undo_days = 400",
+            "model_check = \"always\"",
+            "enabled = \"yes\"",
+        ] {
+            assert!(auto(&format!("[auto_approve]\n{bad}\n")).is_err(), "{bad}");
+        }
     }
 
     #[test]

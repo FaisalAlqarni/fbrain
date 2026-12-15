@@ -36,6 +36,9 @@ pub struct BrainConfig {
     pub projects: crate::config::ProjectMap,
     #[serde(default, skip_serializing_if = "crate::config::LintConfig::is_empty")]
     pub lint: crate::config::LintConfig,
+    /// Automatic approval of narrow proposals; absent means off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_approve: Option<crate::config::AutoApprove>,
     /// Not allowed here (the file is committed); kept only to detect it and refuse.
     #[serde(default, skip_serializing)]
     pub llm: Option<toml::Value>,
@@ -264,6 +267,7 @@ fn write_config(path: &Path, name: &str, include: &[String]) -> Result<()> {
         token_budget: None,
         projects: Default::default(),
         lint: Default::default(),
+        auto_approve: None,
         llm: None,
     };
     std::fs::write(path.join(CONFIG_FILE), toml::to_string(&cfg)?)?;
