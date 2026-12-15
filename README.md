@@ -180,14 +180,15 @@ enabled = true
 paths = ["projects/*/work-log/**", "projects/*/lessons/**"]   # the default
 ```
 
-At `fbrain propose`, a proposal is approved on the spot only if it is an `add` (or an `update` that only appends lines to a work log) in those paths, is small, has a source, is not close to an existing note, and holds no secret. `ME.md`, `me/`, `decisions/`, invalidate, supersede, private and protected notes are never approved this way, and any doubt, error or missing model leaves the proposal in the inbox with a short `kept for review: <reason>`. If you have an `[llm]` model configured, it is asked last and must say approve; set `model_check = "off"` to keep notes from being sent to it. Every rule and setting is in [docs/config.md](docs/config.md#automatic-approval-auto_approve).
+At `fbrain propose`, a proposal is approved on the spot only if it is an `add` (or an `update` that only appends lines to a work log) in those paths, is small, has a source, is not close to an existing note, and holds no secret. `ME.md`, `me/`, `decisions/`, invalidate, supersede, private and protected notes are never approved this way, and any doubt, error or missing model leaves the proposal in the inbox with a short `kept for review: <reason>`. A model check is off by default; with `model_check = "if-configured"` and an `[llm]` model it is asked last and must say approve (a model that is not on this machine also needs `allow_remote = true`, because notes are sent to it). Every rule and setting is in [docs/config.md](docs/config.md#automatic-approval-auto_approve).
 
 ```sh
 fbrain inbox          # pending proposals, then "auto-approved (undo within 7 days)" with the rules, the model verdict and the commit
+fbrain inbox --auto   # only the auto-approved list (with --json, an array)
 fbrain undo <id>      # revert that change and put the proposal back in the inbox (terminal only, like review)
 ```
 
-Each automatic approval is a normal commit with `fbrain-auto` and `fbrain-proposer` trailers. The proposal's own commit comes just before it, so undoing is a plain `git revert`. `undo` refuses, and changes nothing, when the window has passed or the note was edited after the approval in a way that cannot be reverted cleanly. The word `new` marks approvals made since you last ran `fbrain inbox` at a terminal; fbrain keeps that time in its cache folder, not in the brain. The decision is recorded in [ADR 0007](docs/adr/0007-rules-may-approve-narrow-proposals.md).
+Each automatic approval is a normal commit with `fbrain-auto` and `fbrain-proposer` trailers. The proposal's own commit comes just before it, so undoing is a plain `git revert`. `undo` refuses, and changes nothing, when the window has passed or the note was edited after the approval in a way that cannot be reverted cleanly. The word `new` marks approvals made since you last ran `fbrain inbox` at a terminal; fbrain keeps that time in its cache folder, not in the brain. Only the CLI `fbrain propose` approves automatically; the MCP `propose` tool never does. The decision is recorded in [ADR 0007](docs/adr/0007-rules-may-approve-narrow-proposals.md).
 
 ### The resident process
 

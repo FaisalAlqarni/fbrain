@@ -17,18 +17,23 @@ does not need to protect an appended line in a work log if the owner can see it 
 2. When it is on, `fbrain propose` approves a proposal after writing it, through the same code as
    `fbrain review --approve`, only when fixed rules all pass (`src/auto.rs` `check`; list in
    `docs/config.md`): an `add`, or an `update` that only appends to a work log; a path in `paths`; a
-   small body; a source; similar notes scored by the model and none over `max_conflict_score`; no secret
-   pattern from onboarding's redaction. The rules are code, not a model's judgement.
+   small body (for an update, a small addition); a source; every other note scored by the embedding model and
+   none over `max_conflict_score`; no secret or personal-data pattern from onboarding's redaction. The rules are code, not a model's judgement.
 3. Some proposals are never approved this way, whatever the config says: `ME.md` and `me/`, `decisions/`,
    invalidate and supersede, anything that sets or touches `private`, protected notes, and any case where
    a private note is similar to the proposal.
 4. Every doubt fails toward the inbox: no embedding model, a git or write error, an unreadable note, a
    hook that fails, a model that does not answer cleanly. The proposal then stays as it was and `propose`
    says why.
-5. A model is an extra gate and never the reason to approve. When `model_check = "if-configured"` and the
-   user config has `[llm]`, it is asked after the rules pass and must answer exactly
-   `{"verdict":"approve",...}`. Without `[llm]` fbrain stays model-free for this step.
-6. The owner can take it back. The approval is a normal commit with trailers
+5. A model is an extra gate and never the reason to approve. It is off by default. When
+   `model_check = "if-configured"` and the user config has `[llm]`, it is asked after the rules pass and must
+   answer exactly `{"verdict":"approve",...}`; a model that is not on this machine is used only with
+   `allow_remote = true`, and otherwise the rules alone decide. Without `[llm]` fbrain stays model-free.
+6. What is approved is what was checked: the exact proposal is applied, not its file read again, and a file
+   that differs from what `propose` wrote, a failed approval (everything is put back) or a symlink on the
+   target path keeps the proposal in the inbox. Only a commit whose parent is that proposal's commit, that
+   changes just the proposal's target, counts as an automatic approval; a forged trailer does not.
+7. The owner can take it back. The approval is a normal commit with trailers
    `fbrain-auto: rules=...; model=...` and `fbrain-proposer: ...`; the proposal file is committed just
    before it. `fbrain undo <id>` (owner-only) reverts the commit within `undo_days` and the proposal is
    in the inbox again. `fbrain inbox` lists the approvals still inside the window, so nothing happens
@@ -43,10 +48,10 @@ does not need to protect an appended line in a work log if the owner can see it 
 - Whoever can run `fbrain propose` can cause an approval inside the allowed paths. This is the point of
   the feature and its limit: the allowed paths are the part of the brain the owner accepts that exposure
   for, and the owner's own `review` guard (terminal and no agent marker) is unchanged.
-- A remote `[llm]` receives the proposal, the current note and similar notes (never private ones, scrubbed
-  by the onboarding redaction) when the model check runs. `model_check = "off"` prevents that.
-- `fbrain inbox --json` becomes an object (`pending`, `auto_approved`) once `[auto_approve]` is enabled
-  or an entry exists; it stays a list otherwise.
+- A remote `[llm]` receives the proposal, the current note and similar notes (never private ones or `me/`,
+  scrubbed by the onboarding redaction) only with `model_check = "if-configured"` and `allow_remote = true`.
+- `fbrain inbox --json` is unchanged, a list of pending proposals; `fbrain inbox --auto` prints only the
+  automatic approvals (with `--json`, an array).
 
 ## Not done
 

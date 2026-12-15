@@ -34,7 +34,7 @@ Evidence: `src/config.rs:47-52` `model_id`
 ### Automatic approval `[auto_approve]`
 
 Off unless the table is present with `enabled = true`. When it is on, `fbrain propose` approves a proposal itself if every rule below passes; anything else stays in the inbox. A bad value (a key that does not exist, an op other than `add` or `update`, a pattern with `..`) is an error when the brain is opened, not a default.
-Evidence: `src/config.rs:101-125` `ModelCheck`, `AutoApprove`; `src/config.rs:166-236` `TryFrom<RawAutoApprove>`; `src/config.rs:238-250` `auto_approve`, `undo_days`
+Evidence: `src/config.rs:101-130` `ModelCheck`, `AutoApprove`; `src/config.rs:170-246` `TryFrom<RawAutoApprove>`; `src/config.rs:244-257` `auto_approve`, `undo_days`
 
 ```toml
 [auto_approve]
@@ -44,7 +44,8 @@ paths = ["projects/*/work-log/**", "projects/*/lessons/**"]
 max_conflict_score = 0.75        # a similar note above this keeps it for you
 max_bytes = 8000                 # body size
 undo_days = 7                    # how long `fbrain undo` works
-model_check = "if-configured"    # or "off"
+model_check = "off"              # or "if-configured"
+allow_remote = false             # a model that is not on this machine needs true
 ```
 
 | Key | Default | Meaning |
@@ -55,31 +56,34 @@ model_check = "if-configured"    # or "off"
 | `max_conflict_score` | `0.75` | Highest cosine score of a similar note (0 to 1). Equal passes. |
 | `max_bytes` | `8000` | Largest proposal body in bytes. |
 | `undo_days` | `7` | Days after the approval during which `fbrain undo` works and the change is listed by `fbrain inbox`. Also used when `enabled` is false. |
-| `model_check` | `"if-configured"` | `"if-configured"` asks the `[llm]` model when the user config has one; `"off"` never does. |
+| `model_check` | `"off"` | `"if-configured"` asks the `[llm]` model when the user config has one; `"off"` never does. |
+| `allow_remote` | `false` | With the model check on, an `[llm]` endpoint that is not `localhost`, `127.0.0.1` or `[::1]` is used only when this is `true`; otherwise it counts as not configured and the rules alone decide (`model=none`). |
 
 A proposal is approved automatically only when all of these hold, and the commit records the ones that were checked (`fbrain-auto: rules=...`):
 
 1. `enabled`, and the operation is in `ops`.
 2. The target matches a glob in `paths`.
 3. For `update`: the target is in a `work-log/` folder and the new body keeps every line of the current body unchanged and in order, with more added after it (only a difference in trailing newlines is ignored). The proposal may not carry frontmatter or extra fields, so nothing else in the note changes except the fields fbrain stamps on approval.
-4. The body is at most `max_bytes`.
+4. The body is not empty and is at most `max_bytes`. For an `update` only the appended text counts, so a long work log still takes small additions.
 5. The proposal has a `source`.
-6. The similar notes were scored by the embedding model (without the model nothing is approved) and the highest score is at most `max_conflict_score`.
-7. The body, rationale and source match none of the secret patterns that onboarding redacts (`src/onboard/redact.rs`).
-8. Always manual, whatever the config says: `ME.md` and anything under `me/`; anything under a `decisions/` folder; `invalidate` and `supersede`; a proposal that sets or changes `private`, or whose target is private; a protected target, superseded note or similar note (the notes `review` asks `--force` for); any private note that is similar to the proposal (the proposal does not say which).
+6. The similar notes were scored by the embedding model (without the model nothing is approved) and the highest score of any other note, whether or not it is high enough to be listed as a conflict, is at most `max_conflict_score`. The answer is the same line for a note over the limit and for a private note that is similar (rule 8), so it does not show whether a private note exists.
+7. The body, rationale, source and target match none of the secret and personal-data patterns of `src/onboard/redact.rs` (the ones onboarding redacts): key prefixes, names that contain `secret`, `token`, `password`, `passwd`, `api_key`, `private_key` or `access_key` followed by `=` or `:`, `password is ...`, `Bearer ...`, JWTs, passwords in URLs, private key blocks, email addresses and phone numbers. It is a pattern list and catches what it knows.
+8. Always manual, whatever the config says: `ME.md` and anything under `me/`; anything under a `decisions/` folder; `invalidate` and `supersede`; a proposal that sets or changes `private`, or whose target is private; a protected target, superseded note or similar note (the notes `review` asks `--force` for); any private note that is similar to the proposal (checked last, so that no other answer depends on it). A target, or a folder above it, that is a symlink is never approved, and the paths above are checked on the real path too.
 
-The brain must be a git repository, because the change is committed and has to be undoable; the proposal file is committed first (`inbox/` must not be ignored by git), so that `fbrain undo` can put it back. If anything fails while approving (a git error, a hook, a file that cannot be written), the proposal stays in the inbox and `propose` says why (`kept for review: ...`).
-Evidence: `src/auto.rs:112-235` `check`; `src/auto.rs:50-94` `glob_match`; `src/auto.rs:98-111` `appended`; `src/auto.rs:294-346` `decide`; `src/proposals.rs:324-366` `Scan`, `conflicts`
+An approval happens under a lock, one at a time per brain. The commit is accepted as an automatic approval (for the list, `undo` and the digest) only when its parent is the commit `fbrain: propose <id>`, it deletes `inbox/<id>.md` and changes the one note that proposal names, and that note is one automatic approval may touch; a trailer alone, which anyone who can commit can write, does not count. An undo counts only when its subject is `undo <id>` and it is the exact inverse of the approval.
+
+The brain must be a git repository, because the change is committed and has to be undoable; the proposal file is committed first (`inbox/` must not be ignored by git), so that `fbrain undo` can put it back. The proposal that was checked is the one applied: if the file in `inbox/` is not exactly what `propose` wrote (an agent edited it meanwhile), or the target note changed or has uncommitted changes, nothing is approved. If anything fails while approving (a git error, a hook, a file that cannot be written), every file is put back as it was, nothing stays staged, the proposal stays in the inbox and `propose` says why (`kept for review: ...`). MCP `propose` never approves automatically; only the CLI `fbrain propose` does.
+Evidence: `src/auto.rs:138-252` `check`; `src/auto.rs:57-80` `glob_match`; `src/auto.rs:124-136` `appended`; `src/auto.rs:329-545` `unsafe_path`, `decide`, `rollback`, `lock`; `src/auto.rs:870-936` `is_genuine`; `src/proposals.rs:324-380` `Scan`, `conflicts`
 
 The approval is the same code as `fbrain review --approve` (`review::apply_with`) with two trailers on the commit: `fbrain-auto: rules=<names>; model=<approve|none>` and `fbrain-proposer: <who proposed it>`.
-Evidence: `src/review.rs:843-851` `apply_with`; `src/brain.rs:208-224` `git_commit_trailers`
+Evidence: `src/review.rs:843-885` `apply_with`, `apply_loaded`; `src/brain.rs:208-224` `git_commit_trailers`
 
 `fbrain undo <id>` (owner only, like `review`) reverts that commit with a commit `undo <id>`, which also puts the proposal file back in the inbox. It refuses, and changes nothing, when the change is older than `undo_days`, is not an automatic approval, was already undone, a file it touched has uncommitted changes, or a later edit of the same notes means the revert does not apply cleanly.
-`fbrain inbox` lists the automatic approvals still inside the window, from the git log: id, path, rules, model verdict, commit, days left, and `new` for those made after your last `fbrain inbox` at a terminal. That time is kept in `<cache dir>/inbox-seen/`, not in the brain. With `--json`, `inbox` prints an object `{"pending": [...], "auto_approved": [...]}` once `[auto_approve]` is enabled or an entry exists, and the plain list otherwise.
-Evidence: `src/auto.rs:668-742` `undo`; `src/auto.rs:601-626` `digest`; `src/auto.rs:628-665` `seen_file`, `mark_seen`; `src/cli.rs:1014-1082` `Inbox`, `Undo`
+`fbrain inbox` lists the automatic approvals still inside the window, from the git log: id, path, rules, model verdict, commit, days left, and `new` for those made after your last `fbrain inbox` at a terminal. That time is kept in `<cache dir>/inbox-seen/`, not in the brain. `fbrain inbox --auto` prints only that list, and with `--json` it is a JSON array of entries; `fbrain inbox --json` is always the plain list of pending proposals.
+Evidence: `src/auto.rs:1001-1081` `undo`; `src/auto.rs:938-964` `digest`; `src/auto.rs:966-1000` `seen_file`, `mark_seen`; `src/auto.rs:839-868` `is_inverse`; `src/cli.rs:1017-1100` `Inbox`, `Undo`
 
-The model check runs only after every rule above passed, and only with `model_check = "if-configured"` and an `[llm]` table in the user config. The model gets the proposal, the current note and the similar notes (cut to 12,000, 8,000 and 2,000 characters, passed through the onboarding redaction) and must answer exactly `{"verdict":"approve"|"review","reason":"..."}`. Anything else keeps the proposal in the inbox: `review`, text around the JSON, a code fence, an error, no answer within 30 seconds, an `[llm]` table that does not load (http to a remote host, a missing key). `model=approve` is then in the commit. The provider client, key handling and http rule are those of onboarding (see below). With a remote endpoint, these note texts are sent to it without a prompt: setting `model_check = "if-configured"` is the consent, so use `"off"` when you do not want that.
-Evidence: `src/auto.rs:348-455` `MODEL_SYSTEM`, `parse_answer`, `model_check`; `src/onboard/llm.rs:213-232` `complete_within`
+The model check is off by default. It runs only after every rule above passed, and only with `model_check = "if-configured"` and an `[llm]` table in the user config (a remote endpoint also needs `allow_remote = true`). The model gets the proposal, the current note and the similar notes, never `ME.md` or anything under `me/` and never a private note (cut to 12,000, 8,000 and 2,000 characters, passed through the onboarding redaction) and must answer exactly `{"verdict":"approve"|"review","reason":"..."}`. Anything else keeps the proposal in the inbox: `review`, text around the JSON, a code fence, an error, no answer within 30 seconds, an `[llm]` table that does not load (http to a remote host, a missing key). `model=approve` is then in the commit. The provider client, key handling and http rule are those of onboarding (see below). With `allow_remote = true`, these note texts are sent to the remote endpoint without a prompt: setting both is the consent.
+Evidence: `src/auto.rs:546-654` `MODEL_SYSTEM`, `parse_answer`, `model_check`; `src/onboard/llm.rs:213-232` `complete_within`
 
 ## User config `[llm]`
 
