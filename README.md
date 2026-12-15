@@ -170,6 +170,25 @@ The guard knows an agent is running through a marker, `FBRAIN_HARNESS`, that eac
 
 Without a marker, only the terminal check protects review. `fbrain doctor` reports a missing Codex marker or opencode plugin; the Claude Code marker depends on the SessionStart hook that doctor already checks.
 
+### Automatic approval
+
+You can let fbrain approve a narrow kind of proposal itself, so that routine work-log lines do not wait for you. It is off until you add `[auto_approve]` with `enabled = true` to the brain's `.fbrain.toml`:
+
+```toml
+[auto_approve]
+enabled = true
+paths = ["projects/*/work-log/**", "projects/*/lessons/**"]   # the default
+```
+
+At `fbrain propose`, a proposal is approved on the spot only if it is an `add` (or an `update` that only appends lines to a work log) in those paths, is small, has a source, is not close to an existing note, and holds no secret. `ME.md`, `me/`, `decisions/`, invalidate, supersede, private and protected notes are never approved this way, and any doubt, error or missing model leaves the proposal in the inbox with a short `kept for review: <reason>`. If you have an `[llm]` model configured, it is asked last and must say approve; set `model_check = "off"` to keep notes from being sent to it. Every rule and setting is in [docs/config.md](docs/config.md#automatic-approval-auto_approve).
+
+```sh
+fbrain inbox          # pending proposals, then "auto-approved (undo within 7 days)" with the rules, the model verdict and the commit
+fbrain undo <id>      # revert that change and put the proposal back in the inbox (terminal only, like review)
+```
+
+Each automatic approval is a normal commit with `fbrain-auto` and `fbrain-proposer` trailers. The proposal's own commit comes just before it, so undoing is a plain `git revert`. `undo` refuses, and changes nothing, when the window has passed or the note was edited after the approval in a way that cannot be reverted cleanly. The word `new` marks approvals made since you last ran `fbrain inbox` at a terminal; fbrain keeps that time in its cache folder, not in the brain. The decision is recorded in [ADR 0007](docs/adr/0007-rules-may-approve-narrow-proposals.md).
+
 ### The resident process
 
 Search needs the embedding model in memory. The first command that needs it starts `fbrain serve` in the background; one runs per user. It exits after 30 idle minutes (`serve_idle_minutes` in the user config changes this) and talks over a socket or named pipe that only your user can open. If it cannot start, `search` falls back to keywords and prints a notice.

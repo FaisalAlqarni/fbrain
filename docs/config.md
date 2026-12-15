@@ -31,6 +31,56 @@ Evidence: `src/config.rs:201-225` `project_for`; `src/config.rs:189-199` `canon`
 `FBRAIN_MODEL` overrides `model` for one process.
 Evidence: `src/config.rs:47-52` `model_id`
 
+### Automatic approval `[auto_approve]`
+
+Off unless the table is present with `enabled = true`. When it is on, `fbrain propose` approves a proposal itself if every rule below passes; anything else stays in the inbox. A bad value (a key that does not exist, an op other than `add` or `update`, a pattern with `..`) is an error when the brain is opened, not a default.
+Evidence: `src/config.rs:101-125` `ModelCheck`, `AutoApprove`; `src/config.rs:166-236` `TryFrom<RawAutoApprove>`; `src/config.rs:238-250` `auto_approve`, `undo_days`
+
+```toml
+[auto_approve]
+enabled = false                  # default off; an absent table is off
+ops = ["add", "update"]          # only these two; invalidate and supersede are an error here
+paths = ["projects/*/work-log/**", "projects/*/lessons/**"]
+max_conflict_score = 0.75        # a similar note above this keeps it for you
+max_bytes = 8000                 # body size
+undo_days = 7                    # how long `fbrain undo` works
+model_check = "if-configured"    # or "off"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Turns automatic approval on. |
+| `ops` | `["add", "update"]` | Operations that may be approved automatically. |
+| `paths` | work-log and lessons of any project | Globs over the target path. `*` matches within one folder or file name, `**` as a whole folder name matches any number of folders. Case matters. |
+| `max_conflict_score` | `0.75` | Highest cosine score of a similar note (0 to 1). Equal passes. |
+| `max_bytes` | `8000` | Largest proposal body in bytes. |
+| `undo_days` | `7` | Days after the approval during which `fbrain undo` works and the change is listed by `fbrain inbox`. Also used when `enabled` is false. |
+| `model_check` | `"if-configured"` | `"if-configured"` asks the `[llm]` model when the user config has one; `"off"` never does. |
+
+A proposal is approved automatically only when all of these hold, and the commit records the ones that were checked (`fbrain-auto: rules=...`):
+
+1. `enabled`, and the operation is in `ops`.
+2. The target matches a glob in `paths`.
+3. For `update`: the target is in a `work-log/` folder and the new body keeps every line of the current body unchanged and in order, with more added after it (only a difference in trailing newlines is ignored). The proposal may not carry frontmatter or extra fields, so nothing else in the note changes except the fields fbrain stamps on approval.
+4. The body is at most `max_bytes`.
+5. The proposal has a `source`.
+6. The similar notes were scored by the embedding model (without the model nothing is approved) and the highest score is at most `max_conflict_score`.
+7. The body, rationale and source match none of the secret patterns that onboarding redacts (`src/onboard/redact.rs`).
+8. Always manual, whatever the config says: `ME.md` and anything under `me/`; anything under a `decisions/` folder; `invalidate` and `supersede`; a proposal that sets or changes `private`, or whose target is private; a protected target, superseded note or similar note (the notes `review` asks `--force` for); any private note that is similar to the proposal (the proposal does not say which).
+
+The brain must be a git repository, because the change is committed and has to be undoable; the proposal file is committed first (`inbox/` must not be ignored by git), so that `fbrain undo` can put it back. If anything fails while approving (a git error, a hook, a file that cannot be written), the proposal stays in the inbox and `propose` says why (`kept for review: ...`).
+Evidence: `src/auto.rs:112-235` `check`; `src/auto.rs:50-94` `glob_match`; `src/auto.rs:98-111` `appended`; `src/auto.rs:294-346` `decide`; `src/proposals.rs:324-366` `Scan`, `conflicts`
+
+The approval is the same code as `fbrain review --approve` (`review::apply_with`) with two trailers on the commit: `fbrain-auto: rules=<names>; model=<approve|none>` and `fbrain-proposer: <who proposed it>`.
+Evidence: `src/review.rs:843-851` `apply_with`; `src/brain.rs:208-224` `git_commit_trailers`
+
+`fbrain undo <id>` (owner only, like `review`) reverts that commit with a commit `undo <id>`, which also puts the proposal file back in the inbox. It refuses, and changes nothing, when the change is older than `undo_days`, is not an automatic approval, was already undone, a file it touched has uncommitted changes, or a later edit of the same notes means the revert does not apply cleanly.
+`fbrain inbox` lists the automatic approvals still inside the window, from the git log: id, path, rules, model verdict, commit, days left, and `new` for those made after your last `fbrain inbox` at a terminal. That time is kept in `<cache dir>/inbox-seen/`, not in the brain. With `--json`, `inbox` prints an object `{"pending": [...], "auto_approved": [...]}` once `[auto_approve]` is enabled or an entry exists, and the plain list otherwise.
+Evidence: `src/auto.rs:668-742` `undo`; `src/auto.rs:601-626` `digest`; `src/auto.rs:628-665` `seen_file`, `mark_seen`; `src/cli.rs:1014-1082` `Inbox`, `Undo`
+
+The model check runs only after every rule above passed, and only with `model_check = "if-configured"` and an `[llm]` table in the user config. The model gets the proposal, the current note and the similar notes (cut to 12,000, 8,000 and 2,000 characters, passed through the onboarding redaction) and must answer exactly `{"verdict":"approve"|"review","reason":"..."}`. Anything else keeps the proposal in the inbox: `review`, text around the JSON, a code fence, an error, no answer within 30 seconds, an `[llm]` table that does not load (http to a remote host, a missing key). `model=approve` is then in the commit. The provider client, key handling and http rule are those of onboarding (see below). With a remote endpoint, these note texts are sent to it without a prompt: setting `model_check = "if-configured"` is the consent, so use `"off"` when you do not want that.
+Evidence: `src/auto.rs:348-455` `MODEL_SYSTEM`, `parse_answer`, `model_check`; `src/onboard/llm.rs:213-232` `complete_within`
+
 ## User config `[llm]`
 
 `fbrain onboard` and `fbrain interview` use a model through the `[llm]` table of the user config file. It does not go in `.fbrain.toml`, which is committed: both commands refuse to run when that file has an `[llm]` table.
@@ -96,6 +146,7 @@ Evidence: `src/index/embed.rs:217-218`; `src/index/embed.rs:257-266`; `src/confi
 | `FBRAIN_TEST_CHUNK_TOKENS` | Size of an onboarding chunk in tokens (four characters each), above `[llm]` and the built-in 8000. Tests use small values to get several chunks from a small repo. |
 | `FBRAIN_TEST_TREAT_AS_REMOTE=1` | An `[llm]` endpoint on `localhost` counts as remote, so the consent prompt and the key check apply. Tests use it with the local stub provider. |
 | `FBRAIN_TEST_REDUCE_CHARS` | The character budget for summaries in the built-in driver, above the built-in 24,000 (local) and 160,000 (remote). Tests use a small value to trigger the reduce step. |
+| `FBRAIN_TEST_AUTO_MODEL_TIMEOUT_MS` | How long the model check of automatic approval waits for an answer, instead of 30 seconds. Tests use a small value with a server that never answers. |
 | `FBRAIN_TEST_START_WAIT_MS` | How long a client waits for a resident process it started to become ready (default 3000). CI raises it because many tests load the model at once. |
 
 ## Test model
