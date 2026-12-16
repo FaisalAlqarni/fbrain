@@ -410,15 +410,19 @@ pub fn write_codex_log(sb: &Sandbox, rel: &str, id: &str, cwd: &str, msgs: &[(&s
 }
 
 /// The `fbrain` binary: Cargo's path in this package's tests, else the one next to the test binary
-/// (the bench crate's tests, built into the same target directory).
+/// (the bench crate's tests, built into the same target directory). The test binary sits in
+/// `target/debug/deps/` or, with newer Cargo, `target/debug/build/<pkg>/<hash>/`, so look upward.
 fn fbrain_exe() -> PathBuf {
     if let Some(p) = option_env!("CARGO_BIN_EXE_fbrain") {
         return p.into();
     }
-    let mut p = std::env::current_exe().unwrap();
-    p.pop();
-    p.pop();
-    p.join(format!("fbrain{}", std::env::consts::EXE_SUFFIX))
+    let name = format!("fbrain{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .skip(1)
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("no {name} above {}", exe.display()))
 }
 
 pub fn git(dir: &Path, args: &[&str]) {

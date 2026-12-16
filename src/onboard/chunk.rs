@@ -140,6 +140,7 @@ impl Cache {
         if let Some(parent) = self.dir.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
