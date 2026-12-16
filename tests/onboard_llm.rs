@@ -2,7 +2,9 @@
 //! against a local stub that speaks both provider shapes.
 mod common;
 
-use common::{claude_user, commit_all, write, write_claude_log, Sandbox, StubProvider};
+use common::{
+    claude_user, commit_all, plain_canon, write, write_claude_log, Sandbox, StubProvider,
+};
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
@@ -704,15 +706,7 @@ fn an_onboarded_brief_maps_the_repo() {
         .parse()
         .unwrap();
     let repo = cfg["projects"]["shop"]["repos"][0].as_str().unwrap();
-    assert_eq!(
-        repo,
-        fx.repo
-            .canonicalize()
-            .unwrap()
-            .display()
-            .to_string()
-            .trim_start_matches(r"\\?\")
-    );
+    assert_eq!(repo, plain_canon(&fx.repo));
 }
 
 #[test]
@@ -753,12 +747,12 @@ fn review_fx() -> Fx {
     common::git(&r, &["init", "-q"]);
     commit_all(&r, "old work");
     let b = sb.fixture_brain("basic");
-    let canon = r.canonicalize().unwrap();
+    let canon = plain_canon(&r);
     fs::write(
         b.join(".fbrain.toml"),
         format!(
             "name = \"basic\"\n\n[projects.shop]\nrepos = ['{}']\n",
-            canon.display()
+            canon
         ),
     )
     .unwrap();
@@ -1042,7 +1036,7 @@ fn done_in_the_first_scope_ends_the_whole_onboard_run() {
 #[test]
 fn a_repo_mapped_to_another_project_is_refused() {
     let fx = fx();
-    let canon = fx.repo.canonicalize().unwrap().display().to_string();
+    let canon = plain_canon(&fx.repo);
     let cfg = fx.brain.join(".fbrain.toml");
     let mut t = fs::read_to_string(&cfg).unwrap();
     t.push_str(&format!("\n[projects.other]\nrepos = ['{canon}']\n"));
@@ -1217,7 +1211,7 @@ fn a_stop_in_a_later_scope_says_nothing_more_was_sent_and_keeps_the_count() {
 #[test]
 fn a_mapped_repo_is_refused_before_the_me_scope_sends_anything() {
     let fx = fx();
-    let canon = fx.repo.canonicalize().unwrap().display().to_string();
+    let canon = plain_canon(&fx.repo);
     let cfg = fx.brain.join(".fbrain.toml");
     let mut t = fs::read_to_string(&cfg).unwrap();
     t.push_str(&format!("\n[projects.other]\nrepos = ['{canon}']\n"));

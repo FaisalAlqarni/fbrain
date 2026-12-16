@@ -2,7 +2,7 @@
 //! onboarded BRIEF, and the `onboard` and `review` MCP prompts.
 mod common;
 
-use common::{commit_all, git, write, Mcp, Sandbox};
+use common::{commit_all, git, plain_canon, write, Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -163,7 +163,7 @@ fn a_brief_proposed_in_a_project_session_maps_the_repo() {
         .unwrap();
     assert_eq!(
         cfg["projects"]["shop"]["repos"][0].as_str().unwrap(),
-        fs::canonicalize(&r).unwrap().to_str().unwrap()
+        plain_canon(&r)
     );
 }
 
@@ -216,13 +216,10 @@ fn a_repo_mapped_to_another_project_is_refused() {
     let sb = Sandbox::new();
     let b = brain(&sb, false);
     let r = repo(&sb);
-    let canon = fs::canonicalize(&r).unwrap();
+    let canon = plain_canon(&r);
     let toml = b.join(".fbrain.toml");
     let mut cfg = fs::read_to_string(&toml).unwrap();
-    cfg.push_str(&format!(
-        "\n[projects.other]\nrepos = [{:?}]\n",
-        canon.to_str().unwrap()
-    ));
+    cfg.push_str(&format!("\n[projects.other]\nrepos = [{:?}]\n", canon));
     fs::write(&toml, cfg).unwrap();
     let e = client(&sb, &b, &[]).call(
         "onboard",
@@ -231,10 +228,7 @@ fn a_repo_mapped_to_another_project_is_refused() {
     assert_eq!(e["isError"], true, "{e}");
     assert_eq!(
         e["content"][0]["text"],
-        format!(
-            "repo {} is already mapped to project other",
-            canon.display()
-        )
+        format!("repo {canon} is already mapped to project other")
     );
 }
 
@@ -249,14 +243,11 @@ fn map_repo_holds_the_canonical_repo_path() {
         "onboard",
         json!({"scope": "shop", "repo": odd, "consent": []}),
     );
-    let canon = fs::canonicalize(&r).unwrap();
-    assert_eq!(v["repo"], canon.display().to_string());
+    let canon = plain_canon(&r);
+    assert_eq!(v["repo"], canon);
     let p = propose_brief(&mut c);
     let text = proposal_text(&b, p["id"].as_str().unwrap());
-    assert!(
-        text.contains(&format!("map_repo: {}", canon.display())),
-        "{text}"
-    );
+    assert!(text.contains(&format!("map_repo: {}", canon)), "{text}");
 }
 
 #[test]

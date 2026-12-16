@@ -2,7 +2,7 @@
 //! the notes.
 mod common;
 
-use common::{git, write, Mcp, Sandbox};
+use common::{git, plain_canon, write, Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,12 +47,12 @@ fn fixture(sb: &Sandbox, extra_private: bool) -> (PathBuf, PathBuf) {
     write(&r, "b.txt", "b");
     commit_at(&r, "2026-10-01", "new work");
     let b = sb.fixture_brain("basic");
-    let canon = r.canonicalize().unwrap();
+    let canon = plain_canon(&r);
     fs::write(
         b.join(".fbrain.toml"),
         format!(
             "name = \"basic\"\n\n[projects.shop]\nrepos = ['{}']\n",
-            canon.display()
+            canon
         ),
     )
     .unwrap();
@@ -149,7 +149,7 @@ fn a_mapped_project_without_a_review_item_is_not_collected() {
     let mut t = fs::read_to_string(&cfg).unwrap();
     t.push_str(&format!(
         "\n[projects.tea]\nrepos = ['{}']\n",
-        tea.canonicalize().unwrap().display()
+        plain_canon(&tea)
     ));
     fs::write(&cfg, t).unwrap();
     commit_at(&b, "2026-09-01", "map tea");
