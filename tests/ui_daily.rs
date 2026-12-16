@@ -10,6 +10,19 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::Duration;
 
+/// A file name hostile as HTML; `<` and `>` are not allowed in Windows file names, so there it
+/// carries `&`. `HOSTILE_NAME_ESCAPED` is how a page must show it.
+const HOSTILE_NAME: &str = if cfg!(windows) {
+    "a&img-src=x.md"
+} else {
+    "a<img-src=x>.md"
+};
+const HOSTILE_NAME_ESCAPED: &str = if cfg!(windows) {
+    "a&amp;img-src=x"
+} else {
+    "a&lt;img-src=x&gt;"
+};
+
 struct Ui {
     child: Child,
     port: u16,
@@ -1299,13 +1312,13 @@ fn an_empty_digest_says_whether_automatic_approval_is_on() {
 fn hostile_text_on_the_digest_is_shown_as_text() {
     let a = auto_ui("[auto_approve]\nenabled = true\n");
     a.propose(
-        "projects/shop/work-log/a<img-src=x>.md",
+        &format!("projects/shop/work-log/{HOSTILE_NAME}"),
         "<script>alert(1)</script><b>boom</b>",
         CATS,
         None,
     );
     let b = get(&a.ui, "/auto").body;
-    assert!(b.contains("&lt;img-src=x&gt;"), "{b}");
+    assert!(b.contains(HOSTILE_NAME_ESCAPED), "{b}");
     assert!(b.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "{b}");
     assert_inert(&b, "/auto");
     let r = post(
