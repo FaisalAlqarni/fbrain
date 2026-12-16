@@ -153,9 +153,12 @@ impl Sandbox {
             ("GIT_AUTHOR_EMAIL", "test@example.com"),
             ("GIT_COMMITTER_NAME", "Test"),
             ("GIT_COMMITTER_EMAIL", "test@example.com"),
-            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_COUNT", "2"),
             ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
             ("GIT_CONFIG_VALUE_0", "false"),
+            // Git for Windows' default; fbrain must keep notes LF regardless.
+            ("GIT_CONFIG_KEY_1", "core.autocrlf"),
+            ("GIT_CONFIG_VALUE_1", "true"),
         ] {
             cmd.env(k, v);
         }
@@ -423,6 +426,16 @@ fn fbrain_exe() -> PathBuf {
         .map(|d| d.join(&name))
         .find(|p| p.is_file())
         .unwrap_or_else(|| panic!("no {name} above {}", exe.display()))
+}
+
+/// `p` canonicalised and shown the way fbrain stores and prints paths: on Windows without the
+/// `\\?\` prefix that `canonicalize` adds.
+pub fn plain_canon(p: &Path) -> String {
+    let c = p.canonicalize().unwrap().display().to_string();
+    match c.strip_prefix(r"\\?\") {
+        Some(plain) if cfg!(windows) => plain.to_string(),
+        _ => c,
+    }
 }
 
 pub fn git(dir: &Path, args: &[&str]) {

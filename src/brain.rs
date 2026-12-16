@@ -137,6 +137,12 @@ impl Brain {
     /// Runs `git` in the brain with paths taken literally; stdout on success, else the reason.
     fn git(&self, args: &[&str], paths: &[String]) -> Result<String> {
         let mut cmd = Command::new("git");
+        // Notes are LF on every platform; a user's `core.autocrlf` (Git for Windows defaults to
+        // true) must not turn them to CRLF when git rewrites them (undo, restore). Reads such as
+        // `status` keep the user's setting, so a CRLF note the owner edited still counts as clean.
+        if matches!(args.first(), Some(&("checkout" | "revert"))) {
+            cmd.args(["-c", "core.autocrlf=false"]);
+        }
         cmd.arg("--literal-pathspecs")
             .args(args)
             .current_dir(&self.path);
