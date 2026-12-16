@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-17)
+
+The web page, automatic approval, and onboarding from your agent.
 
 - `fbrain ui` is complete: Inbox, review (diff with word-level marks, similar notes beside the proposal, Approve, Edit, Merge into, Reject, Skip, keys `j k a e m r s ?`), Auto-approved (by day, with Undo), Notes (tree, status filter, rendered text, links, history and diffs between versions), Search, Health (with a Fix button that runs `lint --fix`), Stats and Settings (brains, repo maps and `[auto_approve]` as a form with a diff and a confirming step; the `[llm]` key is never shown), in light and dark. There is still no login; it serves `127.0.0.1` only and ignores requests that are not its own. Decisions use the same code as `fbrain review`, `undo` and `lint --fix`. See the README, "Web page", and ADR 0008.
 - Automatic approval (`[auto_approve]`, off by default): `fbrain propose` approves a narrow proposal itself when fixed rules pass, `fbrain undo <id>` takes it back within `undo_days`, and `fbrain inbox` and the web page list what was approved. See the README and ADR 0007.

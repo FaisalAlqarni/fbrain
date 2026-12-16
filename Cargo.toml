@@ -1,6 +1,6 @@
 [package]
 name = "fbrain"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Markdown brain for coding agents"
 repository = "https://github.com/FaisalAlqarni/fbrain"
