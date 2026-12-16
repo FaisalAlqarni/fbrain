@@ -64,7 +64,15 @@ pub(crate) fn agent_name() -> Option<String> {
 /// asks this one question. It is a convention, not a boundary: an agent with a shell can unset
 /// its markers or pass `--yes-i-am-faisal`.
 pub(crate) fn owner() -> bool {
-    agent_name().is_none() && std::io::stdin().is_terminal()
+    agent_name().is_none() && stdin_is_terminal()
+}
+
+static STDIN_IS_TERMINAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether stdin is a terminal, asked once. On Windows the question about a pipe blocks while
+/// another thread is reading it, as the MCP server does all its life, so `main` asks it first.
+pub fn stdin_is_terminal() -> bool {
+    *STDIN_IS_TERMINAL.get_or_init(|| std::io::stdin().is_terminal())
 }
 
 /// What Faisal's own commands (`propose`, `onboard`, `interview`) may read: everything when
