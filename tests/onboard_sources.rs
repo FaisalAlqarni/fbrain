@@ -1,7 +1,9 @@
 //! `onboard` over MCP stdio: owner messages from session logs, and GitHub through `gh`.
 mod common;
 
-use common::{claude_user, git, write_claude_log, write_codex_log, write_gh_stub, Mcp, Sandbox};
+#[cfg(unix)]
+use common::write_gh_stub;
+use common::{claude_user, git, write_claude_log, write_codex_log, Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};

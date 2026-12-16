@@ -4,9 +4,13 @@ mod common;
 use common::{Mcp, Sandbox};
 use serde_json::{json, Value};
 use std::fs;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+#[cfg(target_os = "linux")]
+use std::process::Child;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const TEST_MODEL: &str = "google/embeddinggemma-300m";
