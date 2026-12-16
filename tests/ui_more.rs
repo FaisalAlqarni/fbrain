@@ -313,7 +313,7 @@ fn hostile_text_in_a_note_is_shown_as_text_on_every_notes_page() {
         &sb,
         "",
         &[(
-            "a<img-src=x>.md",
+            HOSTILE_NAME,
             &format!(
                 "---\ntitle: \"{h}\"\nstatus: active\nweird: \"{h}\"\n---\n# {h}\n\n{h}\n\n[x](javascript:alert(1)) [[{h}]]\n\n```\n{h}\n```\n",
                 h = hostile.replace('"', "'")
@@ -327,16 +327,16 @@ fn hostile_text_in_a_note_is_shown_as_text_on_every_notes_page() {
     for p in [
         "/notes".to_string(),
         "/notes?status=active".to_string(),
-        format!("/notes/{}", pct("a<img-src=x>.md").replace("%2F", "/")),
-        format!("/notes/{}?v={sha}", pct("a<img-src=x>.md")),
-        format!("/notes/{}?diff={sha}", pct("a<img-src=x>.md")),
+        format!("/notes/{}", pct(HOSTILE_NAME).replace("%2F", "/")),
+        format!("/notes/{}?v={sha}", pct(HOSTILE_NAME)),
+        format!("/notes/{}?diff={sha}", pct(HOSTILE_NAME)),
     ] {
         let r = get(&ui, &p);
         assert_eq!(r.status, 200, "{p}");
         assert_inert(&r.body, &p);
         assert!(!r.body.contains("javascript:"), "{p}");
     }
-    let page = get(&ui, &format!("/notes/{}", pct("a<img-src=x>.md"))).body;
+    let page = get(&ui, &format!("/notes/{}", pct(HOSTILE_NAME))).body;
     assert!(
         page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
         "{page}"
@@ -469,7 +469,7 @@ fn search_escapes_what_was_typed_and_what_it_finds() {
         &sb,
         "",
         &[(
-            "x<img-src=x>.md",
+            HOSTILE_NAME,
             &note(
                 "status: active\n",
                 "# <script>alert(1)</script> <b>boom</b>\n\nwordzebra <script>alert(1)</script> <iframe src=x>\n",
@@ -687,7 +687,7 @@ fn health_escapes_hostile_note_names_and_findings() {
         &sb,
         "",
         &[(
-            "a<img-src=x>.md",
+            HOSTILE_NAME,
             &note("status: superseded\n", "# <script>alert(1)</script>\n\n[[<b>boom</b>\"'<script>alert(1)</script>]] <iframe src=x>\n"),
         )],
     );
@@ -695,7 +695,7 @@ fn health_escapes_hostile_note_names_and_findings() {
     let r = get(&ui, "/health");
     assert_eq!(r.status, 200);
     assert_inert(&r.body, "/health");
-    assert!(r.body.contains("&lt;img-src=x&gt;.md"), "{}", r.body);
+    assert!(r.body.contains(HOSTILE_NAME_ESCAPED), "{}", r.body);
     let r = post(&ui, "/health/fix", &[]);
     assert_inert(&get(&ui, &location(&r)).body, "after the fix");
 }
@@ -1037,7 +1037,7 @@ const SECRET: &str = "sk-SECRET123";
 
 fn user_config(brain: &std::path::Path) -> String {
     format!(
-        "# my config comment\ndefault = \"uimore\"\nserve_idle_minutes = 20\n\n[[brain]]\nname = \"uimore\"\npath = \"{}\"\n\n[llm]\napi_key = \"{SECRET}\"\nprovider = \"openai\"\nmodel = \"m1\"\nbase_url = \"https://user:pw@api.example.com/v1?token=abc\"\n\n[other]\nkeep = \"me\" # an unknown table\n",
+        "# my config comment\ndefault = \"uimore\"\nserve_idle_minutes = 20\n\n[[brain]]\nname = \"uimore\"\npath = '{}'\n\n[llm]\napi_key = \"{SECRET}\"\nprovider = \"openai\"\nmodel = \"m1\"\nbase_url = \"https://user:pw@api.example.com/v1?token=abc\"\n\n[other]\nkeep = \"me\" # an unknown table\n",
         brain.display()
     )
 }
@@ -1503,7 +1503,7 @@ fn hostile_text_in_the_settings_is_shown_as_text() {
         &sb.root.join("config"),
         "config.toml",
         &format!(
-            "[[brain]]\nname = \"a<img/src=x/onerror=alert(1)>\"\npath = \"{}\"\n",
+            "[[brain]]\nname = \"a<img/src=x/onerror=alert(1)>\"\npath = '{}'\n",
             b.display()
         ),
     );

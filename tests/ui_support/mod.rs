@@ -30,6 +30,21 @@ pub struct Resp {
     pub body: String,
 }
 
+/// A note file name that is hostile as HTML. `<` and `>` are not allowed in Windows file names,
+/// so there the name carries `&` instead, which the page must escape as well.
+pub const HOSTILE_NAME: &str = if cfg!(windows) {
+    "a&img-src=x.md"
+} else {
+    "a<img-src=x>.md"
+};
+
+/// `HOSTILE_NAME` as it must appear in a page.
+pub const HOSTILE_NAME_ESCAPED: &str = if cfg!(windows) {
+    "a&amp;img-src=x.md"
+} else {
+    "a&lt;img-src=x&gt;.md"
+};
+
 pub fn write(brain: &Path, rel: &str, text: &str) {
     let p = brain.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
