@@ -26,3 +26,5 @@ msvc-crt-static = false
 x86_64-unknown-linux-gnu = "ubuntu-24.04"
 aarch64-unknown-linux-gnu = "ubuntu-24.04-arm"
 aarch64-pc-windows-msvc = "windows-11-arm"
+# GitHub retired the macos-14 image that dist 0.32 picks by default.
+aarch64-apple-darwin = "macos-15"
