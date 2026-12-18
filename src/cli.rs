@@ -222,7 +222,7 @@ pub enum Command {
         #[arg(long)]
         stats: bool,
     },
-    /// Propose a change: writes a file to inbox/ and lists notes that may conflict; the body is read from stdin
+    /// Propose a change: writes a file to inbox/ and lists notes that may conflict; the body is read from stdin. An update replaces the whole note, so send the full note
     Propose {
         #[arg(long, value_enum)]
         op: Op,
@@ -239,6 +239,9 @@ pub enum Command {
         /// Who proposes (default: the agent named by $FBRAIN_HARNESS or its own marker, else cli)
         #[arg(long = "by")]
         by: Option<String>,
+        /// With --op update: let the body leave out `## ` sections the note has, removing them
+        #[arg(long)]
+        drop_sections: bool,
     },
     /// Onboard: write ME.md and one BRIEF.md per repo as proposals, with your agent's help or a model from [llm]; --answers FILE needs no model
     Onboard {
@@ -846,6 +849,7 @@ pub fn run(cli: Cli) -> Result<()> {
             rationale,
             source,
             by,
+            drop_sections,
         } => {
             let mut brain = open_brain(cli.brain.as_deref())?;
             brain.path = brain.path.canonicalize().unwrap_or(brain.path);
@@ -865,6 +869,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     extra: Vec::new(),
                 },
             )?;
+            proposals::check_sections(&brain, &input, owner_surface(), drop_sections)?;
             let index = propose_index(&brain)?;
             let (p, scan) = proposals::propose_scanned(&brain, &index, input, owner_surface())?;
             let auto = auto::on_propose(&brain, &p, &scan);

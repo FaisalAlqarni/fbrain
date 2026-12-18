@@ -703,3 +703,70 @@ fn a_long_client_name_is_cut_before_it_reaches_the_proposal() {
         .unwrap();
     assert_eq!(line.len(), "proposed_by: ".len() + 64, "{line}");
 }
+
+#[test]
+fn propose_tells_and_checks_that_an_update_replaces_the_whole_note() {
+    let sb = Sandbox::new();
+    let b = brain(&sb);
+    fs::write(
+        b.join("projects/alpha/plan.md"),
+        "# Plan\n\n## What\n\nA shop.\n\n## Status\n\nBuilding.\n",
+    )
+    .unwrap();
+    let mut c = Mcp::spawn(&sb, &b, &[]);
+    c.initialize("test-client");
+    let list = c.request("tools/list", json!({}));
+    let propose = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "propose")
+        .unwrap()
+        .clone();
+    assert!(
+        propose["description"]
+            .as_str()
+            .unwrap()
+            .contains("An update replaces the whole note"),
+        "{propose}"
+    );
+    assert!(
+        propose["inputSchema"]["properties"]["drop_sections"].is_object(),
+        "{propose}"
+    );
+    let partial = json!({"op": "update", "target": "projects/alpha/plan.md",
+        "body": "# Plan\n\n## Status\n\nLive.\n", "rationale": "r", "source": "s"});
+    let r = c.call("propose", partial.clone());
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(
+        r.to_string()
+            .contains("update would remove sections of projects/alpha/plan.md: ## What"),
+        "{r}"
+    );
+    assert_eq!(fs::read_dir(b.join("inbox")).map_or(0, Iterator::count), 0);
+    let mut confirmed = partial;
+    confirmed["drop_sections"] = json!(true);
+    let r = c.ok("propose", confirmed);
+    assert!(r["rel_path"].as_str().unwrap().starts_with("inbox/"), "{r}");
+}
+
+#[test]
+fn a_partial_update_of_a_private_note_does_not_name_its_sections() {
+    let sb = Sandbox::new();
+    let b = brain(&sb);
+    fs::write(
+        b.join("projects/alpha/salary.md"),
+        "---\nprivate: true\n---\n# Salary\n\n## Pay bands\n\nSecret.\n\n## Notes\n\nx\n",
+    )
+    .unwrap();
+    let mut c = Mcp::spawn(&sb, &b, &[]);
+    c.initialize("test-client");
+    let r = c.call(
+        "propose",
+        json!({"op": "update", "target": "projects/alpha/salary.md",
+               "body": "# Salary\n\n## Notes\n\ny\n", "rationale": "r", "source": "s"}),
+    );
+    assert_eq!(r["isError"], true, "{r}");
+    assert!(!r.to_string().contains("Pay bands"), "{r}");
+    assert!(r.to_string().contains("not found"), "{r}");
+}

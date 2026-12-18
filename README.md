@@ -151,7 +151,7 @@ Settings live in `.fbrain.toml` in the brain; the keys are listed in [docs/confi
 
 ### Review proposals
 
-Agents and the `onboard` and `interview` commands never write to the notes. They write a file to `inbox/` with `fbrain propose` (the MCP `propose` tool does the same), after listing notes that may conflict or duplicate it. A model run through `[llm]` proposes through the same checks.
+Agents and the `onboard` and `interview` commands never write to the notes. They write a file to `inbox/` with `fbrain propose` (the MCP `propose` tool does the same), after listing notes that may conflict or duplicate it. An `update` replaces the whole note, so its body is the full note. `propose` refuses an update that leaves out a `## ` section the note has, and names those sections, unless `--drop-sections` (MCP: `drop_sections: true`) confirms the removal. A model run through `[llm]` proposes through the same checks.
 
 ```sh
 fbrain inbox            # pending proposals, oldest first

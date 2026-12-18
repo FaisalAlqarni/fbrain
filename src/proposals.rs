@@ -234,6 +234,53 @@ pub fn check(brain: &Brain, mut input: ProposalInput) -> Result<ProposalInput> {
     Ok(input)
 }
 
+/// The `## ` headings of a note's text, outside fenced code blocks.
+fn sections(text: &str) -> Vec<String> {
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && line.starts_with("## ") {
+            out.push(line.to_string());
+        }
+    }
+    out
+}
+
+/// Refuses an `update` whose body leaves out a `## ` section the note has now, because approving
+/// it replaces the whole note. `drop_sections` confirms the removal. A target this surface may not
+/// see is left to `propose`, which reports it as not found without naming its sections.
+pub fn check_sections(
+    brain: &Brain,
+    input: &ProposalInput,
+    surface: Surface,
+    drop_sections: bool,
+) -> Result<()> {
+    if input.op != Op::Update || drop_sections {
+        return Ok(());
+    }
+    let note = note_at(brain, &input.target)?;
+    if !expose(&note, surface) {
+        return Ok(());
+    }
+    let keep = sections(&crate::review::applied_body(&input.body).0);
+    let dropped: Vec<String> = sections(&note.body)
+        .into_iter()
+        .filter(|h| !keep.contains(h))
+        .collect();
+    if dropped.is_empty() {
+        return Ok(());
+    }
+    invalid(format!(
+        "update would remove sections of {}: {}. An update replaces the whole note: send the full \
+         note with your change, or confirm the removal with --drop-sections (MCP: drop_sections: true)",
+        input.target,
+        dropped.join(", ")
+    ))
+}
+
 /// UTC `yyyymmddThhmmssZ`; `FBRAIN_TEST_PROPOSAL_TS` replaces it so tests can pin the second.
 fn timestamp() -> String {
     std::env::var("FBRAIN_TEST_PROPOSAL_TS").unwrap_or_else(|_| now_utc())

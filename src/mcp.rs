@@ -74,7 +74,8 @@ struct ProposeParams {
     op: Op,
     /// Note path inside the brain (the new path for `add`).
     target: String,
-    /// The proposed content: the full note for `add`, the new content for `update`.
+    /// The proposed content: the full note for `add` and for `update`. An update replaces the
+    /// whole note, so send every section, changed or not.
     body: String,
     /// One line on why.
     rationale: String,
@@ -82,6 +83,10 @@ struct ProposeParams {
     source: String,
     /// With `supersede`: the note being replaced.
     supersedes: Option<String>,
+    /// With `update`: true to confirm that `## ` sections the note has and the body leaves out
+    /// are removed. Without it, such an update is refused.
+    #[serde(default)]
+    drop_sections: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -435,7 +440,8 @@ impl Fbrain {
     }
 
     /// Propose a change. This writes one file to the brain's inbox and lists notes that may
-    /// conflict; only the user approves it.
+    /// conflict; only the user approves it. An update replaces the whole note: send the full
+    /// note with your change, not only the changed sections.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
@@ -680,6 +686,7 @@ impl Tools {
             bail!("body is longer than {MAX_BODY} bytes");
         }
         let (brain, _) = self.brain()?;
+        let drop_sections = p.drop_sections;
         let input = ProposalInput {
             op: p.op,
             target: p.target,
@@ -692,6 +699,7 @@ impl Tools {
         };
         let input = self.with_map_repo(input);
         let input = proposals::check(&brain, input)?;
+        proposals::check_sections(&brain, &input, Surface::Mcp, drop_sections)?;
         // The resident process refreshes the embedded cache; this process only reads it.
         // Whatever keeps the check keyword-only is recorded, never dropped.
         let off: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);

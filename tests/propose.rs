@@ -665,3 +665,75 @@ fn targets_outside_the_include_roots_are_rejected() {
     )
     .success();
 }
+
+const SECTIONED: &str =
+    "# Plan\n\n## What\n\nA shop.\n\n## Stack\n\nRails.\n\n## Status\n\nBuilding.\n";
+
+fn sectioned_brain(sb: &Sandbox) -> PathBuf {
+    let b = sb.fixture_brain("basic");
+    fs::write(b.join("projects/alpha/plan.md"), SECTIONED).unwrap();
+    b
+}
+
+#[test]
+fn an_update_that_drops_sections_is_refused_with_their_names() {
+    let sb = Sandbox::new();
+    let b = sectioned_brain(&sb);
+    let partial = "# Plan\n\n## Status\n\nLive.\n";
+    let args = [
+        "--op",
+        "update",
+        "--target",
+        "projects/alpha/plan.md",
+        "--rationale",
+        "r",
+        "--source",
+        "s",
+    ];
+    propose(&sb, &b, &args, partial)
+        .code(2)
+        .stderr(predicates::str::contains(
+            "update would remove sections of projects/alpha/plan.md: ## What, ## Stack. \
+             An update replaces the whole note: send the full note with your change, or confirm \
+             the removal with --drop-sections (MCP: drop_sections: true)",
+        ));
+    assert!(inbox_files(&b).is_empty());
+}
+
+#[test]
+fn drop_sections_lets_an_update_remove_sections() {
+    let sb = Sandbox::new();
+    let b = sectioned_brain(&sb);
+    let args = [
+        "--op",
+        "update",
+        "--target",
+        "projects/alpha/plan.md",
+        "--rationale",
+        "r",
+        "--source",
+        "s",
+        "--drop-sections",
+    ];
+    propose(&sb, &b, &args, "# Plan\n\n## Status\n\nLive.\n").success();
+    assert_eq!(inbox_files(&b).len(), 1);
+}
+
+#[test]
+fn a_full_note_update_is_accepted() {
+    let sb = Sandbox::new();
+    let b = sectioned_brain(&sb);
+    let args = [
+        "--op",
+        "update",
+        "--target",
+        "projects/alpha/plan.md",
+        "--rationale",
+        "r",
+        "--source",
+        "s",
+    ];
+    let full = SECTIONED.replace("Building.", "Live.") + "\n## Risks\n\nNone yet.\n";
+    propose(&sb, &b, &args, &full).success();
+    assert_eq!(inbox_files(&b).len(), 1);
+}
