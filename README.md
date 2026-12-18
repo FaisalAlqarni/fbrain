@@ -227,7 +227,7 @@ fbrain install claude-code --mcp     # also register `fbrain mcp` as an MCP serv
 fbrain uninstall claude-code         # removes exactly what install wrote
 ```
 
-Each harness gets one hook that runs `fbrain brief` by absolute path at session start (and for subagents where the harness supports it). The payload is the profile from `ME.md`, the project brief for the current directory, and a few rules for the agent (search before answering from memory, propose instead of editing, never approve). It stays under 9,000 characters.
+Each harness gets one hook that runs `fbrain brief` by absolute path at session start (and for subagents where the harness supports it). The payload is the profile from `ME.md`, the project brief for the current directory, and a few rules for the agent (search before answering from memory, propose instead of editing, propose a project brief when there is none and keep it current, never approve). It stays under 9,000 characters.
 
 - Claude Code: hooks in `settings.json`; with `--mcp`, registered through the `claude` CLI.
 - Codex: hooks in `hooks.json`. Codex asks you to trust a changed hook: run `/hooks` in Codex after every install.

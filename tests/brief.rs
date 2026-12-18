@@ -67,6 +67,25 @@ fn mapped_cwd_gets_profile_project_brief_and_rules() {
 }
 
 #[test]
+fn rules_tell_the_agent_to_propose_and_maintain_briefs() {
+    let (sb, b, repo) = mapped_setup();
+    let out = run(
+        &sb,
+        &b,
+        &["--harness", "opencode-v1", "--cwd", repo.to_str().unwrap()],
+        None,
+    );
+    assert!(
+        out.contains("no brief, propose a `projects/<project>/BRIEF.md` from what the repo and this session show, not from guesses"),
+        "{out}"
+    );
+    assert!(
+        out.contains("propose the BRIEF.md edit in the same batch"),
+        "{out}"
+    );
+}
+
+#[test]
 fn unmapped_cwd_lists_projects() {
     let sb = Sandbox::new();
     let b = brain(&sb);
