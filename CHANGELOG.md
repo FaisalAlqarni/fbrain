@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The installed agent rules say to propose a `BRIEF.md` for a project that has none, from what the agent knows, before suggesting the onboard prompt for the gaps, and to propose the brief edit in the same batch when a decision, rename, or change of scope, stack or status makes it out of date. Run `fbrain install <harness>` again to pick this up in opencode, which embeds the rules.
+- The session brief for a project with no `BRIEF.md` now tells the agent to propose one with `fbrain propose` or the MCP `propose` tool.
 
 ## 0.2.0 (2026-12-17)
 

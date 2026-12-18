@@ -86,6 +86,24 @@ fn rules_tell_the_agent_to_propose_and_maintain_briefs() {
 }
 
 #[test]
+fn a_missing_brief_asks_the_agent_to_propose_one() {
+    let (sb, b, repo) = mapped_setup();
+    fs::remove_file(b.join("projects/alpha/BRIEF.md")).unwrap();
+    let out = run(
+        &sb,
+        &b,
+        &["--harness", "opencode-v1", "--cwd", repo.to_str().unwrap()],
+        None,
+    );
+    assert!(
+        out.contains(
+            "No BRIEF.md yet.\nUnless `fbrain inbox` already has one, propose one for alpha with `fbrain propose` (or the MCP `propose` tool)"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
 fn unmapped_cwd_lists_projects() {
     let sb = Sandbox::new();
     let b = brain(&sb);

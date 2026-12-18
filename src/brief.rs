@@ -133,7 +133,9 @@ fn try_render(brain: &Brain, cwd: &Path) -> Result<String> {
     let (project_head, mut brief, brief_path) = match config::project_for(brain, cwd) {
         Some(p) => {
             let rel = format!("projects/{p}/BRIEF.md");
-            let body = read_body(brain, &rel).unwrap_or_else(|| "No BRIEF.md yet.".into());
+            let body = read_body(brain, &rel).unwrap_or_else(|| {
+                format!("No BRIEF.md yet.\nUnless `fbrain inbox` already has one, propose one for {p} with `fbrain propose` (or the MCP `propose` tool) from what the repo and this session show.")
+            });
             (format!("### Project: {p}"), Some(body), rel)
         }
         None => (String::new(), None, String::new()),
