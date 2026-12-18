@@ -557,6 +557,11 @@ fn health_shows_the_checks_the_findings_and_what_is_installed() {
         "{b}"
     );
     assert!(b.contains("<span class=\"tag\">fixable</span>"));
+    // A warning about a note that does not exist names it without a link to it.
+    assert!(
+        b.contains("<li><code>projects/shop/BRIEF.md</code> project has notes but no BRIEF.md <span class=\"tag\">warning</span></li>"),
+        "{b}"
+    );
     assert!(
         b.contains("action=\"/health/fix\"") && b.contains(">Fix 2</button>"),
         "{b}"

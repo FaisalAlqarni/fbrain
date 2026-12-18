@@ -4,6 +4,7 @@
 
 - The installed agent rules say to propose a `BRIEF.md` for a project that has none, from what the agent knows, before suggesting the onboard prompt for the gaps, and to propose the brief edit in the same batch when a decision, rename, or change of scope, stack or status makes it out of date. Run `fbrain install <harness>` again to pick this up in opencode, which embeds the rules.
 - The session brief for a project with no `BRIEF.md` now tells the agent to propose one with `fbrain propose` or the MCP `propose` tool.
+- `fbrain lint` has two warnings: L012, a project folder with notes but no `BRIEF.md`, and L013, a `BRIEF.md` whose last commit is older than the project's newest decision or status note (under `decisions/` or `status/`, or named `status` or `<anything> status`) ("brief may be out of date"). Warnings print with ` (warning)`, carry `"warning": true` in `--json`, and do not fail `--strict`; the web page's Health section tags them `warning`. L013 needs git, like L006.
 
 ## 0.2.0 (2026-12-17)
 

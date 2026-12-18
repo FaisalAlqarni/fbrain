@@ -35,6 +35,8 @@ fn rule_name(rule: &str) -> &'static str {
         "L009" => "The frontmatter does not parse",
         "L010" => "INDEX.md is out of date",
         "L011" => "A link works only through an alias",
+        "L012" => "A project has notes but no BRIEF.md",
+        "L013" => "A brief may be out of date",
         _ => "Other",
     }
 }
@@ -144,17 +146,19 @@ fn lint_section(state: &State) -> String {
                     list.len()
                 ));
                 for i in list {
-                    out.push_str(&format!(
-                        "<li><a href=\"{}\"><code>{}</code></a> {}{}</li>\n",
-                        note_href(&i.rel_path),
-                        esc(&i.rel_path),
-                        esc(&i.detail),
-                        if i.fixable {
-                            " <span class=\"tag\">fixable</span>"
-                        } else {
-                            ""
-                        }
-                    ));
+                    let code = format!("<code>{}</code>", esc(&i.rel_path));
+                    // L012 names the brief that is missing, so there is no note to link to.
+                    let name = if state.brain.path.join(&i.rel_path).exists() {
+                        format!("<a href=\"{}\">{code}</a>", note_href(&i.rel_path))
+                    } else {
+                        code
+                    };
+                    let tag = match (i.fixable, i.warning) {
+                        (true, _) => " <span class=\"tag\">fixable</span>",
+                        (false, true) => " <span class=\"tag\">warning</span>",
+                        (false, false) => "",
+                    };
+                    out.push_str(&format!("<li>{name} {}{tag}</li>\n", esc(&i.detail)));
                 }
                 out.push_str("</ul>\n");
             }

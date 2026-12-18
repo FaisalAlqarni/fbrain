@@ -376,3 +376,192 @@ fn fix_leaves_protected_notes_alone() {
         .iter()
         .any(|i| i.0 == "L011" && i.1 == "projects/alpha/rule.md"));
 }
+
+/// A committed brain with nothing for lint to report: `ME.md`, project `a` with a brief linked
+/// to it, and a generated `INDEX.md`.
+fn clean_repo(sb: &Sandbox) -> PathBuf {
+    let b = sb.root.join("clean");
+    write(&b, ".fbrain.toml", "name = \"clean\"\n");
+    write(&b, "ME.md", "# ME\n");
+    write(&b, "projects/a/BRIEF.md", "# A\n\nSee [[ME]].\n");
+    git_at(&b, SEED, &["init", "-q"]);
+    commit_all(&b, SEED, "fbrain: seed");
+    lint(sb, &b, &["--fix", "--yes-i-am-faisal"]).success();
+    b
+}
+
+/// `(rule, rel_path, detail)` of the issues `lint --json` marks as warnings.
+fn warnings(sb: &Sandbox, b: &Path) -> Vec<(String, String, String)> {
+    let out = sb
+        .cmd()
+        .arg("--brain")
+        .arg(b)
+        .arg("--json")
+        .arg("lint")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let v: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["warning"] == true)
+        .map(|i| {
+            (
+                i["rule"].as_str().unwrap().to_string(),
+                i["rel_path"].as_str().unwrap().to_string(),
+                i["detail"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_project_with_notes_and_no_brief_is_a_warning_that_strict_lets_pass() {
+    let sb = Sandbox::new();
+    let b = clean_repo(&sb);
+    assert!(issues(&sb, &b, &[]).is_empty());
+    write(&b, "projects/b/note.md", "# Note\n\nSee [[ME]].\n");
+    commit_all(&b, MANUAL, "fbrain: add note");
+    lint(&sb, &b, &["--fix", "--yes-i-am-faisal"]).success();
+    let w = warnings(&sb, &b);
+    assert_eq!(
+        w,
+        vec![(
+            "L012".to_string(),
+            "projects/b/BRIEF.md".to_string(),
+            "project has notes but no BRIEF.md".to_string()
+        )]
+    );
+    assert_eq!(issues(&sb, &b, &[]).len(), 1);
+    let out = lint(&sb, &b, &["--strict"])
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("L012 projects/b/BRIEF.md: project has notes but no BRIEF.md (warning)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_project_with_only_private_notes_gets_no_brief_warning_without_private() {
+    let sb = Sandbox::new();
+    let b = clean_repo(&sb);
+    write(
+        &b,
+        "projects/c/secret.md",
+        "---\nprivate: true\n---\n# Secret\n\nSee [[ME]].\n",
+    );
+    commit_all(&b, MANUAL, "fbrain: add secret");
+    let w = warnings(&sb, &b);
+    assert!(w.iter().all(|i| !i.1.starts_with("projects/c/")), "{w:?}");
+}
+
+/// The L013 warnings: briefs older than the project's newest decision or status note.
+fn l013(sb: &Sandbox, b: &Path) -> Vec<(String, String)> {
+    warnings(sb, b)
+        .into_iter()
+        .filter(|i| i.0 == "L013")
+        .map(|i| (i.1, i.2))
+        .collect()
+}
+
+#[test]
+fn a_brief_older_than_the_newest_decision_or_status_may_be_out_of_date() {
+    let sb = Sandbox::new();
+    let b = clean_repo(&sb);
+    write(&b, "projects/a/decisions/one.md", "# One\n\nSee [[ME]].\n");
+    write(&b, "projects/a/status.md", "# Status\n\nSee [[ME]].\n");
+    write(&b, "projects/a/work-log/w.md", "# W\n\nSee [[ME]].\n");
+    commit_all(&b, SEED, "fbrain: seed more");
+    assert!(l013(&sb, &b).is_empty());
+
+    write(
+        &b,
+        "projects/a/work-log/w.md",
+        "# W\n\nSee [[ME]]. Later.\n",
+    );
+    commit_all(&b, MANUAL, "fbrain: work log");
+    assert!(
+        l013(&sb, &b).is_empty(),
+        "a work-log note does not date the brief"
+    );
+
+    write(
+        &b,
+        "projects/a/decisions/one.md",
+        "# One\n\nSee [[ME]]. Changed.\n",
+    );
+    commit_all(&b, MANUAL, "fbrain: decision");
+    write(
+        &b,
+        "projects/a/status.md",
+        "# Status\n\nSee [[ME]]. Changed.\n",
+    );
+    commit_all(&b, SOURCE_EDIT, "fbrain: status");
+    assert_eq!(
+        l013(&sb, &b),
+        vec![(
+            "projects/a/BRIEF.md".to_string(),
+            "brief may be out of date: projects/a/status.md changed after it".to_string()
+        )]
+    );
+
+    write(&b, "projects/a/BRIEF.md", "# A\n\nSee [[ME]]. Current.\n");
+    commit_all(&b, "2026-03-01T00:00:00+00:00", "fbrain: brief");
+    assert!(l013(&sb, &b).is_empty());
+}
+
+#[test]
+fn a_newer_private_decision_is_passed_over_without_private() {
+    let sb = Sandbox::new();
+    let b = clean_repo(&sb);
+    write(
+        &b,
+        "projects/a/decisions/open.md",
+        "# Open\n\nSee [[ME]].\n",
+    );
+    commit_all(&b, MANUAL, "fbrain: open decision");
+    write(
+        &b,
+        "projects/a/decisions/secret.md",
+        "---\nprivate: true\n---\n# Secret\n\nSee [[ME]].\n",
+    );
+    commit_all(&b, SOURCE_EDIT, "fbrain: secret decision");
+    assert_eq!(
+        l013(&sb, &b),
+        vec![(
+            "projects/a/BRIEF.md".to_string(),
+            "brief may be out of date: projects/a/decisions/open.md changed after it".to_string()
+        )]
+    );
+}
+
+#[test]
+fn a_status_folder_or_a_note_named_status_dates_the_brief() {
+    let sb = Sandbox::new();
+    let b = clean_repo(&sb);
+    write(&b, "projects/a/status/now.md", "# Now\n\nSee [[ME]].\n");
+    commit_all(&b, MANUAL, "fbrain: status folder");
+    assert_eq!(
+        l013(&sb, &b),
+        vec![(
+            "projects/a/BRIEF.md".to_string(),
+            "brief may be out of date: projects/a/status/now.md changed after it".to_string()
+        )]
+    );
+    write(&b, "projects/a/A Status.md", "# A Status\n\nSee [[ME]].\n");
+    commit_all(&b, SOURCE_EDIT, "fbrain: named status");
+    assert_eq!(
+        l013(&sb, &b),
+        vec![(
+            "projects/a/BRIEF.md".to_string(),
+            "brief may be out of date: projects/a/A Status.md changed after it".to_string()
+        )]
+    );
+}

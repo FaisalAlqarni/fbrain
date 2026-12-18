@@ -18,6 +18,36 @@ pub struct Issue {
     pub rel_path: String,
     pub detail: String,
     pub fixable: bool,
+    /// Reported, but `--strict` does not fail on it.
+    pub warning: bool,
+}
+
+fn warn(rule: &'static str, rel: &str, detail: &str) -> Issue {
+    Issue {
+        rule,
+        rel_path: rel.to_string(),
+        detail: detail.to_string(),
+        fixable: false,
+        warning: true,
+    }
+}
+
+/// Whether a note at `rest` under a project folder records a decision or the project's status:
+/// anything under `decisions/` or `status/`, or a note named `status` or `<anything> status`.
+fn dates_brief(rest: &str) -> bool {
+    let name = rest.rsplit('/').next().unwrap_or(rest).to_lowercase();
+    let stem = name.strip_suffix(".md").unwrap_or(&name);
+    rest.starts_with("decisions/")
+        || rest.starts_with("status/")
+        || stem == "status"
+        || stem.ends_with(" status")
+}
+
+/// The project a note belongs to: `p` for `projects/p/...`.
+fn project_of(rel: &str) -> Option<&str> {
+    rel.strip_prefix("projects/")?
+        .split_once('/')
+        .map(|(p, _)| p)
 }
 
 fn today() -> String {
@@ -102,7 +132,7 @@ pub fn run(brain: &Brain, fix: bool, all: bool) -> Result<Vec<Issue>> {
     let by_rel: HashMap<&str, &Note> = notes.iter().map(|n| (n.rel_path.as_str(), n)).collect();
     let git_off = brain.git_unavailable()?;
     if let Some(why) = &git_off {
-        eprintln!("lint: {why}; L006 and L007 not checked");
+        eprintln!("lint: {why}; L006, L007 and L013 not checked");
     }
     // When a note was last changed: its last commit, else the file's mtime.
     let stamp = |rel: &str| -> Result<i64> {
@@ -119,6 +149,7 @@ pub fn run(brain: &Brain, fix: bool, all: bool) -> Result<Vec<Issue>> {
             rel_path: rel.to_string(),
             detail,
             fixable,
+            warning: false,
         });
     };
     for n in &notes {
@@ -242,6 +273,42 @@ pub fn run(brain: &Brain, fix: bool, all: bool) -> Result<Vec<Issue>> {
         }
     }
 
+    // Only notes the caller may see count, so a warning never reveals a hidden note.
+    let shown = |n: &&Note| all || crate::search::expose(n, crate::search::Surface::Cli);
+    let projects: BTreeSet<&str> = notes
+        .iter()
+        .filter(shown)
+        .filter_map(|n| project_of(&n.rel_path))
+        .collect();
+    for p in projects {
+        let dir = format!("projects/{p}/");
+        let brief = format!("{dir}BRIEF.md");
+        if !by_rel.contains_key(brief.as_str()) {
+            out.push(warn("L012", &brief, "project has notes but no BRIEF.md"));
+            continue;
+        }
+        if git_off.is_some() {
+            continue;
+        }
+        let brief_at = stamp(&brief)?;
+        let mut newest: Option<(i64, &str)> = None;
+        for n in notes.iter().filter(shown) {
+            let Some(rest) = n.rel_path.strip_prefix(&dir) else {
+                continue;
+            };
+            if dates_brief(rest) {
+                let at = stamp(&n.rel_path)?;
+                if at > brief_at && newest.is_none_or(|(t, _)| at > t) {
+                    newest = Some((at, &n.rel_path));
+                }
+            }
+        }
+        if let Some((_, rel)) = newest {
+            let detail = format!("brief may be out of date: {rel} changed after it");
+            out.push(warn("L013", &brief, &detail));
+        }
+    }
+
     let mut changed: Vec<String> = Vec::new();
     let mut fixed: BTreeSet<&str> = BTreeSet::new();
     if fix && git_off.is_none() {
@@ -313,6 +380,7 @@ pub fn run(brain: &Brain, fix: bool, all: bool) -> Result<Vec<Issue>> {
                 rel_path: INDEX.into(),
                 detail: "differs from the generated index".into(),
                 fixable: true,
+                warning: false,
             });
         }
     }
@@ -366,12 +434,7 @@ fn generate(notes: &[Note], pending: usize) -> String {
     s += "## Projects\n\n";
     let names: BTreeSet<&str> = notes
         .iter()
-        .filter_map(|n| {
-            n.rel_path
-                .strip_prefix("projects/")?
-                .split_once('/')
-                .map(|(p, _)| p)
-        })
+        .filter_map(|n| project_of(&n.rel_path))
         .collect();
     for name in names {
         let dir = format!("projects/{name}/");

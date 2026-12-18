@@ -335,7 +335,7 @@ pub enum Command {
         /// Add a missing valid_to, regenerate INDEX.md, rewrite alias-only links to path form
         #[arg(long)]
         fix: bool,
-        /// Exit 1 when issues outside the `[lint] allow` list remain
+        /// Exit 1 when issues outside the `[lint] allow` list remain; warnings (L012, L013) do not count
         #[arg(long)]
         strict: bool,
         /// With --fix: the owner told you to do this (allows running without a terminal or from an agent session)
@@ -668,7 +668,11 @@ pub fn run(cli: Cli) -> Result<()> {
                 println!("{}", json!(all));
             } else {
                 for i in &found {
-                    let tag = if allowed(i) { " (allowed)" } else { "" };
+                    let tag = match (allowed(i), i.warning) {
+                        (true, _) => " (allowed)",
+                        (false, true) => " (warning)",
+                        (false, false) => "",
+                    };
                     println!(
                         "{} {}: {}{tag}",
                         i.rule,
@@ -677,7 +681,7 @@ pub fn run(cli: Cli) -> Result<()> {
                     );
                 }
             }
-            let open = found.iter().filter(|i| !allowed(i)).count();
+            let open = found.iter().filter(|i| !i.warning && !allowed(i)).count();
             if strict && open > 0 {
                 bail!("{open} lint issue(s) not in the allowlist");
             }
