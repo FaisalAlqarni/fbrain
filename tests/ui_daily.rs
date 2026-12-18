@@ -1413,3 +1413,30 @@ fn a_digest_card_has_a_bold_title_the_path_below_and_the_rules_in_one_line() {
         .body
         .contains("new since you last looked"));
 }
+
+#[test]
+fn an_update_that_drops_a_section_shows_it_removed_in_the_diff() {
+    let sb = Sandbox::new();
+    let p: Prop = (
+        "20261215T110000Z-plan",
+        "update",
+        "projects/shop/plan.md",
+        "claude-code",
+        "Only the status changed.",
+        "# Plan\n\n## Status\n\nLive.\n",
+    );
+    let b = make_brain(&sb, "", &[p]);
+    write(
+        &b,
+        "projects/shop/plan.md",
+        "# Plan\n\n## Stack\n\nRails.\n\n## Status\n\nBuilding.\n",
+    );
+    let ui = start_with(sb, b);
+    let body = get(&ui, &format!("/review/{}", p.0)).body;
+    assert!(body.contains("against the note as it is now"), "{body}");
+    let line = body
+        .lines()
+        .find(|l| l.contains("## Stack"))
+        .unwrap_or_else(|| panic!("no ## Stack line: {body}"));
+    assert!(line.contains("class=\"dl del\""), "{line}");
+}
