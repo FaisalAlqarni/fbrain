@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-19)
+
+Settings that save from a browser, updates that cannot drop sections by accident, and briefs agents keep current.
 
 - Fixed: saving on the web page's Settings screen failed from a real browser with "Nothing was written" and `paths: "...\x0d" is not a note path pattern`, so turning on automatic approval (or any other change) never reached `.fbrain.toml`. Browsers send line breaks as CRLF; the page now reads them as LF.
 - `fbrain propose --op update` and the MCP `propose` tool refuse an update whose body leaves out a `## ` section the note has, naming the sections. An update replaces the whole note, and an agent that sent only the changed sections would have deleted the rest on approval. `--drop-sections` (MCP: `drop_sections: true`) confirms a removal. The CLI help and the MCP tool description now say that an update replaces the whole note.
-- The installed agent rules say to propose a `BRIEF.md` for a project that has none, from what the agent knows, before suggesting the onboard prompt for the gaps, and to propose the brief edit in the same batch when a decision, rename, or change of scope, stack or status makes it out of date. Run `fbrain install <harness>` again to pick this up in opencode, which embeds the rules.
+- The installed agent rules say to propose a `BRIEF.md` for a project that has none, from what the repo and the session show, before suggesting the onboard prompt for the gaps, and to propose the brief edit in the same batch when a decision, rename, or change of scope, stack or status makes it out of date. Run `fbrain install <harness>` again to pick this up in opencode, which embeds the rules.
 - The session brief for a project with no `BRIEF.md` now tells the agent to propose one with `fbrain propose` or the MCP `propose` tool.
 - `fbrain lint` has two warnings: L012, a project folder with notes but no `BRIEF.md`, and L013, a `BRIEF.md` whose last commit is older than the project's newest decision or status note (under `decisions/` or `status/`, or named `status` or `<anything> status`) ("brief may be out of date"). Warnings print with ` (warning)`, carry `"warning": true` in `--json`, and do not fail `--strict`; the web page's Health section tags them `warning`. L013 needs git, like L006.
 
