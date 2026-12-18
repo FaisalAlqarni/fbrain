@@ -1646,3 +1646,92 @@ fn a_search_snippet_is_plain_text_without_the_title_or_markdown() {
         "{page}"
     );
 }
+
+/// The fields a browser would post for the first form on `page` that posts to `action`: text and
+/// hidden inputs, checked checkboxes, textareas and the selected option of each select. Line
+/// breaks go out as CRLF, as browsers send them.
+fn browser_form(page: &str, action: &str) -> Vec<(String, String)> {
+    let unesc = |s: &str| {
+        s.replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&amp;", "&")
+    };
+    let attr = |tag: &str, a: &str| -> Option<String> {
+        let k = format!(" {a}=\"");
+        let at = tag.find(&k)? + k.len();
+        Some(unesc(&tag[at..at + tag[at..].find('"')?]))
+    };
+    let start = page
+        .find(&format!("action=\"{action}\""))
+        .unwrap_or_else(|| panic!("no form posts to {action}"));
+    let form = &page[start..start + page[start..].find("</form>").unwrap()];
+    let mut out = Vec::new();
+    let mut rest = form;
+    while let Some(i) = rest.find('<') {
+        rest = &rest[i..];
+        let end = rest.find('>').unwrap();
+        let tag = &rest[..=end];
+        if tag.starts_with("<input") {
+            if let Some(name) = attr(tag, "name") {
+                let checkbox = tag.contains("type=\"checkbox\"");
+                if !checkbox || tag.contains(" checked") {
+                    out.push((name, attr(tag, "value").unwrap_or_default()));
+                }
+            }
+        } else if tag.starts_with("<textarea") {
+            let body = &rest[end + 1..];
+            let text = &body[..body.find("</textarea>").unwrap()];
+            out.push((attr(tag, "name").unwrap(), unesc(text)));
+        } else if tag.starts_with("<select") {
+            let body = &rest[end + 1..];
+            let opts = &body[..body.find("</select>").unwrap()];
+            let chosen = opts
+                .split("<option")
+                .skip(1)
+                .find(|o| o.contains(" selected"))
+                .or_else(|| opts.split("<option").nth(1))
+                .unwrap();
+            out.push((
+                attr(tag, "name").unwrap(),
+                attr(&format!(" {chosen}"), "value").unwrap(),
+            ));
+        }
+        rest = &rest[end + 1..];
+    }
+    out.into_iter()
+        .map(|(k, v)| (k, v.replace("\r\n", "\n").replace('\n', "\r\n")))
+        .collect()
+}
+
+#[test]
+fn enabling_automatic_approval_on_the_page_sticks_after_save() {
+    let sb = Sandbox::new();
+    let b = brain_with(
+        &sb,
+        "\n[projects.shop]\nrepos = [\"/tmp/shop\"]\n\n[projects.blog]\nrepos = [\"/tmp/blog\"]\n",
+        &[("a.md", "# A\n")],
+    );
+    let user = format!(
+        "default = \"uimore\"\n\n[[brain]]\nname = \"uimore\"\npath = '{}'\n",
+        b.display()
+    );
+    write(&sb.root.join("config"), "config.toml", &user);
+    let ui = start_with(sb, b);
+    let page = get(&ui, "/settings").body;
+    assert!(!page.contains("name=\"aa_enabled\" value=\"1\" checked"));
+    let mut f = browser_form(&page, "/settings/preview");
+    f.push(("aa_enabled".into(), "1".into()));
+    let p = send(&ui, "/settings/preview", &f);
+    assert_eq!(p.status, 200, "{}", p.body);
+    let confirm = browser_form(&p.body, "/settings/save");
+    let s = send(&ui, "/settings/save", &confirm);
+    assert_eq!(s.status, 303, "{}", s.body);
+    let after = get(&ui, &location(&s)).body;
+    assert!(
+        after.contains("name=\"aa_enabled\" value=\"1\" checked"),
+        "file: {}\npage: {after}",
+        read(&ui.brain, ".fbrain.toml")
+    );
+}

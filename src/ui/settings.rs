@@ -148,7 +148,7 @@ impl Form {
             aa_present: f.has("aa_present"),
             enabled: f.has("aa_enabled"),
             ops: f.all("aa_ops").into_iter().map(String::from).collect(),
-            paths: f.one("aa_paths").replace("\r\n", "\n"),
+            paths: f.one("aa_paths").to_string(),
             max_conflict_score: f.one("aa_max_conflict_score").trim().to_string(),
             max_bytes: f.one("aa_max_bytes").trim().to_string(),
             undo_days: f.one("aa_undo_days").trim().to_string(),
@@ -654,8 +654,16 @@ pub fn show(state: &State, query: &[(String, String)]) -> Reply {
     full_page(state, &Form::current(state), &lead, 200)
 }
 
+/// The posted fields with line breaks as LF. Browsers send CRLF, and a CR left in a value would
+/// reach the preview's hidden fields as the visible text `\x0d`.
 fn fields(state: &State, request: &mut tiny_http::Request) -> Result<Fields, Reply> {
-    super::read_form(state, request).map(Fields)
+    super::read_form(state, request).map(|f| {
+        Fields(
+            f.into_iter()
+                .map(|(k, v)| (k, v.replace("\r\n", "\n")))
+                .collect(),
+        )
+    })
 }
 
 fn hidden(f: &Fields) -> String {
